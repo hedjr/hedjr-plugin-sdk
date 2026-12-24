@@ -1,13 +1,8 @@
-use crate::{ImportError, Metadata, Options, OptionSpec, Row, TradeRow};
+use crate::{ImportError, OptionSpec, Options, Row, TradeRow};
 
 /// A transaction importer. Every function is a pure transformation: the
 /// plugin has no filesystem, network, clock or environment access.
 pub trait BankTransactionImporter {
-    fn metadata() -> Metadata;
-
-    /// Shown in the import dialog's format picker.
-    fn name() -> String;
-
     /// Lower-case extensions without the dot, e.g. `["csv"]`.
     fn file_extensions() -> Vec<String>;
 
@@ -26,11 +21,6 @@ pub trait BankTransactionImporter {
 /// A trade importer: reads a broker's statement into trades. Like
 /// [`BankTransactionImporter`], every function is a pure transformation.
 pub trait InvestmentTradeImporter {
-    fn metadata() -> Metadata;
-
-    /// Shown in the trade import dialog's format picker.
-    fn name() -> String;
-
     /// Lower-case extensions without the dot, e.g. `["csv"]`.
     fn file_extensions() -> Vec<String>;
 

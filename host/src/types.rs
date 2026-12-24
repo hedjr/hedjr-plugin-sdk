@@ -1,22 +1,10 @@
-//! What plugins declare about themselves, and the rows they return.
+//! What plugins offer in the import dialog, and the rows they return.
 
 use {
     chrono::NaiveDate,
     rust_decimal::Decimal,
     serde::{Deserialize, Serialize},
 };
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PluginMetadata {
-    pub id: String,
-    pub name: String,
-    pub version: String,
-    pub description: String,
-    pub author: String,
-    pub homepage: Option<String>,
-    pub license: Option<String>,
-}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
@@ -44,13 +32,22 @@ pub struct OptionValue {
 }
 
 /// Which importer world a plugin implements.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum PluginKind {
     /// Bank statements into transactions.
     Transactions,
     /// Broker statements into investment trades.
     Trades,
+}
+
+impl std::fmt::Display for PluginKind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            PluginKind::Transactions => "transactions",
+            PluginKind::Trades => "trades",
+        })
+    }
 }
 
 /// One statement row as read by an importer plugin, before it is matched to a

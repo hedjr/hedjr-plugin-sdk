@@ -1,8 +1,6 @@
 [package]
 name = "hedjr-plugin-test-hostile"
-version = "0.1.0"
 edition = "2021"
-description = "Test fixture: misbehaves on request so the host's sandbox limits can be tested"
 publish = false
 
 [lib]

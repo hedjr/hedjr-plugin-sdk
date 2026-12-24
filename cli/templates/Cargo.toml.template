@@ -1,0 +1,20 @@
+# The plugin's version, description, author and licence are in
+# hedjr-plugin.json, and only there.
+[package]
+name = "hedjr-plugin-@@id@@"
+edition = "2021"
+publish = false
+
+[lib]
+# cdylib is the WebAssembly component; rlib lets `cargo test` run natively.
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+hedjr-plugin-sdk = "0.3"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"

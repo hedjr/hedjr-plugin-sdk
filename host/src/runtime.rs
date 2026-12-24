@@ -10,15 +10,17 @@
 use {
     crate::{
         is_valid_isin, HostError, HostResult, ImportOption, ImportedTradeKind, OptionKind,
-        OptionValue, ParsedTrade, ParsedTransaction, PluginKind, PluginMetadata,
+        OptionValue, ParsedTrade, ParsedTransaction, PluginKind, PluginManifest, API_VERSION,
+        MAX_PLUGIN_BYTES,
     },
     chrono::NaiveDate,
     log::warn,
     rust_decimal::Decimal,
     sha2::{Digest, Sha256},
     std::{
+        collections::HashMap,
         str::FromStr,
-        sync::{Arc, OnceLock},
+        sync::{Arc, Mutex, OnceLock, Weak},
     },
     wasmtime::{
         component::{Component, Linker, ResourceTable},
@@ -57,7 +59,7 @@ pub const MEMORY_LIMIT_BYTES: usize = 256 * 1024 * 1024;
 /// thread forever.
 pub const PARSE_FUEL: u64 = 20_000_000_000;
 
-/// Metadata and detection are expected to be trivial.
+/// Reading options and detection are expected to be trivial.
 pub const QUICK_FUEL: u64 = 1_000_000_000;
 
 /// How much of a file `detect` is shown.
@@ -84,6 +86,9 @@ pub struct PluginRuntime {
     engine: Engine,
     linker: Linker<PluginState>,
     parse_fuel: u64,
+    /// Compiled plugins still in use, by file hash. Every install of the same
+    /// file shares one, whatever its manifest says.
+    compiled: Mutex<HashMap<String, Weak<CompiledPlugin>>>,
 }
 
 /// A compiled plugin, pre-linked against the world it implements.
@@ -92,25 +97,31 @@ enum Pre {
     Trades(trade_bindings::InvestmentTradeImportPre<PluginState>),
 }
 
-/// A compiled, validated plugin ready to be instantiated. Static information
-/// (metadata, name, extensions, options) is read once at load time.
-pub struct LoadedPlugin {
+/// The code of a plugin, ready to be instantiated. Static information
+/// (extensions, options) is read once, when it is compiled.
+pub struct CompiledPlugin {
     pub sha256: String,
-    pub metadata: PluginMetadata,
     pub kind: PluginKind,
-    pub name: String,
     pub extensions: Vec<String>,
     pub options: Vec<ImportOption>,
     pre: Pre,
 }
 
+/// A plugin whose file matches its manifest. The manifest is the only source
+/// of its id, name, version and other details.
+#[derive(Clone)]
+pub struct LoadedPlugin {
+    pub manifest: PluginManifest,
+    pub code: Arc<CompiledPlugin>,
+}
+
 impl std::fmt::Debug for LoadedPlugin {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("LoadedPlugin")
-            .field("id", &self.metadata.id)
-            .field("version", &self.metadata.version)
-            .field("kind", &self.kind)
-            .field("sha256", &self.sha256)
+            .field("id", &self.manifest.id)
+            .field("version", &self.manifest.version)
+            .field("kind", &self.code.kind)
+            .field("sha256", &self.code.sha256)
             .finish()
     }
 }
@@ -143,14 +154,14 @@ impl PluginRuntime {
         // plugin that does call it still only ends its own call, as `exit` does.
         let mut options = wasmtime_wasi::p2::bindings::sync::LinkOptions::default();
         options.cli_exit_with_code(true);
-        wasmtime_wasi::p2::add_to_linker_with_options_sync(&mut linker, &options).map_err(|e| {
-            HostError::PluginError(format!("could not start plugin runtime: {e}"))
-        })?;
+        wasmtime_wasi::p2::add_to_linker_with_options_sync(&mut linker, &options)
+            .map_err(|e| HostError::PluginError(format!("could not start plugin runtime: {e}")))?;
 
         Ok(PluginRuntime {
             engine,
             linker,
             parse_fuel,
+            compiled: Mutex::default(),
         })
     }
 
@@ -159,18 +170,81 @@ impl PluginRuntime {
     pub fn global() -> HostResult<Arc<PluginRuntime>> {
         static RUNTIME: OnceLock<Result<Arc<PluginRuntime>, String>> = OnceLock::new();
         RUNTIME
-            .get_or_init(|| PluginRuntime::new().map(Arc::new).map_err(|e| e.to_string()))
+            .get_or_init(|| {
+                PluginRuntime::new()
+                    .map(Arc::new)
+                    .map_err(|e| e.to_string())
+            })
             .clone()
             .map_err(HostError::PluginError)
+    }
+
+    /// Checks a `plugin.wasm` against its manifest and loads it. Everything
+    /// that runs a plugin gets it from here, so no check can be skipped: the
+    /// api and the size first, then the hash, and only then is the file
+    /// compiled and its kind compared.
+    pub fn load(&self, manifest: &PluginManifest, bytes: &[u8]) -> HostResult<LoadedPlugin> {
+        manifest.check_api(API_VERSION)?;
+        check_size(bytes)?;
+        let sha256 = sha256_hex(bytes);
+        if sha256 != manifest.sha256 {
+            return Err(HostError::InvalidInput(format!(
+                "the plugin file of '{}' {} doesn't match its manifest: its sha256 is {sha256}, \
+                 but the manifest says {}",
+                manifest.id, manifest.version, manifest.sha256
+            )));
+        }
+        let code = self.compile_as(&manifest.id, sha256, bytes)?;
+        if code.kind != manifest.kind {
+            return Err(HostError::InvalidInput(format!(
+                "the manifest of '{}' says it imports {}, but the plugin imports {}",
+                manifest.id, manifest.kind, code.kind
+            )));
+        }
+        Ok(LoadedPlugin {
+            manifest: manifest.clone(),
+            code,
+        })
+    }
+
+    /// Compiles a plugin that has no manifest yet, in order to write one.
+    pub fn compile(&self, bytes: &[u8]) -> HostResult<Arc<CompiledPlugin>> {
+        check_size(bytes)?;
+        self.compile_as("<new plugin>", sha256_hex(bytes), bytes)
+    }
+
+    fn compile_as(
+        &self,
+        plugin_id: &str,
+        sha256: String,
+        bytes: &[u8],
+    ) -> HostResult<Arc<CompiledPlugin>> {
+        let known = self.compiled.lock().unwrap().get(&sha256).cloned();
+        if let Some(code) = known.and_then(|code| code.upgrade()) {
+            return Ok(code);
+        }
+        let code = Arc::new(self.compile_component(plugin_id, sha256, bytes)?);
+        let mut compiled = self.compiled.lock().unwrap();
+        // Another thread may have compiled the same file in the meantime.
+        if let Some(first) = compiled.get(&code.sha256).and_then(|code| code.upgrade()) {
+            return Ok(first);
+        }
+        compiled.retain(|_, code| code.strong_count() > 0);
+        compiled.insert(code.sha256.clone(), Arc::downgrade(&code));
+        Ok(code)
     }
 
     /// Compiles `bytes`, checks that it is a component implementing one of
     /// the importer worlds with no imports beyond WASI, and reads its static
     /// information.
-    pub fn load(&self, bytes: &[u8]) -> HostResult<LoadedPlugin> {
-        let component = Component::new(&self.engine, bytes).map_err(|e| {
-            HostError::PluginError(format!("not a valid plugin component: {e:#}"))
-        })?;
+    fn compile_component(
+        &self,
+        plugin_id: &str,
+        sha256: String,
+        bytes: &[u8],
+    ) -> HostResult<CompiledPlugin> {
+        let component = Component::new(&self.engine, bytes)
+            .map_err(|e| HostError::PluginError(format!("not a valid plugin component: {e:#}")))?;
         let instance_pre = self.linker.instantiate_pre(&component).map_err(|e| {
             HostError::PluginError(format!(
                 "plugin needs host capabilities hedjr does not provide: {e:#}"
@@ -178,65 +252,51 @@ impl PluginRuntime {
         })?;
         let pre = match bindings::BankTransactionImportPre::new(instance_pre.clone()) {
             Ok(pre) => Pre::Transactions(pre),
-            Err(transactions_error) => match trade_bindings::InvestmentTradeImportPre::new(instance_pre)
-            {
-                Ok(pre) => Pre::Trades(pre),
-                Err(trades_error) => {
-                    return Err(HostError::PluginError(format!(
-                        "plugin implements neither the hedjr:plugin importer nor the trade \
+            Err(transactions_error) => {
+                match trade_bindings::InvestmentTradeImportPre::new(instance_pre) {
+                    Ok(pre) => Pre::Trades(pre),
+                    Err(trades_error) => {
+                        return Err(HostError::PluginError(format!(
+                            "plugin implements neither the hedjr:plugin importer nor the trade \
                          importer interface (api 0.1): {transactions_error:#}; {trades_error:#}"
-                    )))
+                        )))
+                    }
                 }
-            },
+            }
         };
 
-        let (metadata, name, extensions, options) = match &pre {
-            Pre::Transactions(pre) => self.call("<loading>", QUICK_FUEL, |store| {
+        let (extensions, options) = match &pre {
+            Pre::Transactions(pre) => self.call(plugin_id, QUICK_FUEL, |store| {
                 let instance = pre.instantiate(&mut *store)?;
-                let metadata = instance.hedjr_plugin_plugin().call_metadata(&mut *store)?;
                 let importer = instance.hedjr_plugin_bank_transaction_importer();
-                let name = importer.call_name(&mut *store)?;
                 let extensions = importer.call_file_extensions(&mut *store)?;
                 let options = importer.call_options(&mut *store)?;
                 Ok((
-                    plugin_metadata(metadata),
-                    name,
                     extensions,
                     options.into_iter().map(import_option).collect::<Vec<_>>(),
                 ))
             })?,
-            Pre::Trades(pre) => self.call("<loading>", QUICK_FUEL, |store| {
+            Pre::Trades(pre) => self.call(plugin_id, QUICK_FUEL, |store| {
                 let instance = pre.instantiate(&mut *store)?;
                 let importer = instance.hedjr_plugin_investment_trade_importer();
-                let m = importer.call_metadata(&mut *store)?;
-                let name = importer.call_name(&mut *store)?;
                 let extensions = importer.call_file_extensions(&mut *store)?;
                 let options = importer.call_options(&mut *store)?;
                 Ok((
-                    PluginMetadata {
-                        id: m.id,
-                        name: m.name,
-                        version: m.version,
-                        description: m.description,
-                        author: m.author,
-                        homepage: m.homepage,
-                        license: m.license,
-                    },
-                    name,
                     extensions,
-                    options.into_iter().map(trade_import_option).collect::<Vec<_>>(),
+                    options
+                        .into_iter()
+                        .map(trade_import_option)
+                        .collect::<Vec<_>>(),
                 ))
             })?,
         };
 
-        Ok(LoadedPlugin {
-            sha256: sha256_hex(bytes),
-            metadata,
+        Ok(CompiledPlugin {
+            sha256,
             kind: match pre {
                 Pre::Transactions(_) => PluginKind::Transactions,
                 Pre::Trades(_) => PluginKind::Trades,
             },
-            name,
             extensions: extensions
                 .into_iter()
                 .map(|e| e.trim_start_matches('.').to_ascii_lowercase())
@@ -251,8 +311,8 @@ impl PluginRuntime {
     /// broken plugin can't stop auto-detection for every other format.
     pub fn detect(&self, plugin: &LoadedPlugin, filename: &str, data: &[u8]) -> u8 {
         let head = &data[..data.len().min(DETECT_HEAD_BYTES)];
-        let id = &plugin.metadata.id;
-        let score = match &plugin.pre {
+        let id = &plugin.manifest.id;
+        let score = match &plugin.code.pre {
             Pre::Transactions(pre) => self.call(id, QUICK_FUEL, |store| {
                 let instance = pre.instantiate(&mut *store)?;
                 instance
@@ -281,10 +341,10 @@ impl PluginRuntime {
         data: &[u8],
         options: &[OptionValue],
     ) -> HostResult<Vec<ParsedTransaction>> {
-        let Pre::Transactions(pre) = &plugin.pre else {
+        let Pre::Transactions(pre) = &plugin.code.pre else {
             return Err(HostError::InvalidInput(format!(
                 "'{}' imports trades, not transactions",
-                plugin.name
+                plugin.manifest.name
             )));
         };
         let options: Vec<wit::OptionValue> = options
@@ -295,7 +355,7 @@ impl PluginRuntime {
             })
             .collect();
 
-        let rows = self.call(&plugin.metadata.id, self.parse_fuel, |store| {
+        let rows = self.call(&plugin.manifest.id, self.parse_fuel, |store| {
             let instance = pre.instantiate(&mut *store)?;
             instance
                 .hedjr_plugin_bank_transaction_importer()
@@ -305,7 +365,7 @@ impl PluginRuntime {
         match rows {
             Ok(rows) => rows
                 .into_iter()
-                .map(|row| parsed_transaction(&plugin.metadata.id, row))
+                .map(|row| parsed_transaction(&plugin.manifest.id, row))
                 .collect(),
             Err(wit::ImportError::InvalidFormat(message))
             | Err(wit::ImportError::Unsupported(message)) => Err(HostError::ParserError(message)),
@@ -318,10 +378,10 @@ impl PluginRuntime {
         data: &[u8],
         options: &[OptionValue],
     ) -> HostResult<Vec<ParsedTrade>> {
-        let Pre::Trades(pre) = &plugin.pre else {
+        let Pre::Trades(pre) = &plugin.code.pre else {
             return Err(HostError::InvalidInput(format!(
                 "'{}' imports transactions, not trades",
-                plugin.name
+                plugin.manifest.name
             )));
         };
         let options: Vec<trade_wit::OptionValue> = options
@@ -332,7 +392,7 @@ impl PluginRuntime {
             })
             .collect();
 
-        let rows = self.call(&plugin.metadata.id, self.parse_fuel, |store| {
+        let rows = self.call(&plugin.manifest.id, self.parse_fuel, |store| {
             let instance = pre.instantiate(&mut *store)?;
             instance
                 .hedjr_plugin_investment_trade_importer()
@@ -342,7 +402,7 @@ impl PluginRuntime {
         match rows {
             Ok(rows) => rows
                 .into_iter()
-                .map(|row| parsed_trade(&plugin.metadata.id, row))
+                .map(|row| parsed_trade(&plugin.manifest.id, row))
                 .collect(),
             Err(trade_wit::ImportError::InvalidFormat(message))
             | Err(trade_wit::ImportError::Unsupported(message)) => {
@@ -392,6 +452,16 @@ impl PluginRuntime {
     }
 }
 
+fn check_size(bytes: &[u8]) -> HostResult<()> {
+    if bytes.len() > MAX_PLUGIN_BYTES {
+        return Err(HostError::InvalidInput(format!(
+            "the plugin file is larger than the {} MB limit",
+            MAX_PLUGIN_BYTES / (1024 * 1024)
+        )));
+    }
+    Ok(())
+}
+
 fn describe_failure(plugin_id: &str, error: wasmtime::Error) -> HostError {
     let message = match error.downcast_ref::<Trap>() {
         Some(Trap::OutOfFuel) => "ran for too long and was stopped".to_string(),
@@ -403,18 +473,6 @@ fn describe_failure(plugin_id: &str, error: wasmtime::Error) -> HostError {
         None => format!("failed: {error:#}"),
     };
     HostError::PluginError(format!("plugin '{plugin_id}' {message}"))
-}
-
-fn plugin_metadata(m: wit::PluginMetadata) -> PluginMetadata {
-    PluginMetadata {
-        id: m.id,
-        name: m.name,
-        version: m.version,
-        description: m.description,
-        author: m.author,
-        homepage: m.homepage,
-        license: m.license,
-    }
 }
 
 fn trade_import_option(option: trade_wit::OptionSpec) -> ImportOption {
@@ -470,10 +528,13 @@ fn plugin_date(plugin_id: &str, date: &str) -> HostResult<NaiveDate> {
     // Exactly YYYY-MM-DD: chrono's %Y alone also accepts signed years of any
     // length, such as "+262142-12-31".
     let well_formed = date.len() == 10
-        && date
-            .chars()
-            .enumerate()
-            .all(|(i, c)| if i == 4 || i == 7 { c == '-' } else { c.is_ascii_digit() });
+        && date.chars().enumerate().all(|(i, c)| {
+            if i == 4 || i == 7 {
+                c == '-'
+            } else {
+                c.is_ascii_digit()
+            }
+        });
     well_formed
         .then(|| NaiveDate::parse_from_str(date, "%Y-%m-%d").ok())
         .flatten()

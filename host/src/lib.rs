@@ -6,16 +6,24 @@
 
 mod error;
 pub mod index;
+pub mod manifest;
 pub mod runtime;
 mod types;
+pub mod url;
+
+#[cfg(test)]
+#[path = "../../tests/support/server.rs"]
+mod test_server;
 
 pub use {
     error::{HostError, HostResult},
     // The version of the contract in `sdk/wit/` this host implements.
     hedjr_plugin_sdk::API_VERSION,
-    index::{IndexClient, IndexConfig},
-    runtime::{LoadedPlugin, PluginRuntime},
+    index::{IndexClient, IndexConfig, PublishedPlugin},
+    manifest::{AuthorManifest, PluginManifest, MANIFEST_FILE, PLUGIN_FILE},
+    runtime::{CompiledPlugin, LoadedPlugin, PluginRuntime},
     types::*,
+    url::PluginUrl,
 };
 
 /// The largest plugin file that will be installed.
@@ -49,6 +57,11 @@ pub fn validate_plugin_id(id: &str) -> HostResult<()> {
     Ok(())
 }
 
+/// Whether an id belongs to a plugin built into hedjr.
+pub fn is_core_plugin_id(id: &str) -> bool {
+    CORE_PLUGIN_IDS.contains(&id)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -58,7 +71,9 @@ mod tests {
         for id in ["my-bank", "ing-nl-csv", "a1"] {
             assert!(validate_plugin_id(id).is_ok(), "{id}");
         }
-        for id in ["x", "My-Bank", "-bank", "bank_csv", "bank.csv", "install", ""] {
+        for id in [
+            "x", "My-Bank", "-bank", "bank_csv", "bank.csv", "install", "",
+        ] {
             assert!(validate_plugin_id(id).is_err(), "{id}");
         }
     }

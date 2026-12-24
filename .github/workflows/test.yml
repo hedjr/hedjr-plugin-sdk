@@ -3,8 +3,9 @@ name: Test
 on:
   push:
     branches: [main]
-    tags: ["*"]
   pull_request:
+  # Releases run the same tests first.
+  workflow_call:
 
 permissions:
   contents: read
@@ -19,15 +20,47 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest]
     runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@v4
       - name: Install Rust
         run: |
           rustup toolchain install stable --profile minimal --target wasm32-wasip2
           rustup default stable
+      # Without just, the tests of generated projects are skipped.
+      - name: Install just
+        run: |
+          if [ "$RUNNER_OS" = macOS ]; then
+            brew install just
+          else
+            sudo apt-get update
+            sudo apt-get install --yes just
+          fi
       - name: Run the tests
         run: cargo test --workspace --locked
-      - name: Build a plugin with the SDK
+      - name: Build the test plugin
         run: cargo build --locked --profile plugin --target wasm32-wasip2 -p hedjr-plugin-test-hostile
-      - name: Validate the plugin with the tool
-        run: cargo run --locked -p hedjr-plugin -- validate target/wasm32-wasip2/plugin/hedjr_plugin_test_hostile.wasm
+      - name: Validate the test plugin
+        run: |
+          cargo run --locked -p hedjr-plugin -- validate \
+            target/wasm32-wasip2/plugin/hedjr_plugin_test_hostile.wasm \
+            --manifest tests/test-hostile/hedjr-plugin.json
+      # What an author does, outside this repository. The project uses the SDK
+      # from here, because this version may not be on crates.io yet.
+      - name: Create, check and package a plugin
+        run: |
+          export PATH="$GITHUB_WORKSPACE/target/debug:$PATH"
+          mkdir -p "$RUNNER_TEMP/author/.cargo"
+          cd "$RUNNER_TEMP/author"
+          printf '[patch.crates-io]\nhedjr-plugin-sdk = { path = "%s/sdk" }\n' \
+            "$GITHUB_WORKSPACE" > .cargo/config.toml
+          hedjr-plugin init my-bank --name "My Bank CSV" --kind transactions \
+            --description "Imports CSV statements from My Bank" --author "Alex Example"
+          cd hedjr-plugin-my-bank
+          just setup
+          just check
+          just package
+          test -s dist/plugin.wasm
+          test -s dist/hedjr-plugin.json

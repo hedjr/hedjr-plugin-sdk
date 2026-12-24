@@ -1,0 +1,87 @@
+# Publishes a release when a version tag is pushed, which `just release` does.
+# The project and its package registry have to be public.
+
+variables:
+  # The hedjr-plugin that packages the release. It decides which plugin api the
+  # release is for, so it only changes when you change it.
+  HEDJR_PLUGIN_VERSION: "@@cli_version@@"
+
+release:
+  image: rust:1-bookworm
+  rules:
+    - if: $CI_COMMIT_TAG
+  resource_group: release
+  script:
+    - |
+      set -euo pipefail
+      VERSION="$CI_COMMIT_TAG"
+      PROJECT="$CI_API_V4_URL/projects/$CI_PROJECT_ID"
+      apt-get update
+      apt-get install --yes --no-install-recommends jq
+
+      echo "Checking that this version isn't published yet"
+      status="$(curl --silent --show-error --output /dev/null --write-out '%{http_code}' \
+        --header "JOB-TOKEN: $CI_JOB_TOKEN" "$PROJECT/releases/$VERSION")"
+      case "$status" in
+        404) ;;
+        200)
+          echo "$VERSION is already published, and a published version can't change. Raise the version and release that." >&2
+          exit 1
+          ;;
+        *)
+          echo "GitLab answered $status when asked about the release $VERSION." >&2
+          exit 1
+          ;;
+      esac
+
+      rustup target add wasm32-wasip2
+      cargo test
+      cargo build --release --target wasm32-wasip2
+
+      echo "Getting hedjr-plugin"
+      (
+        cd /usr/local/bin
+        for file in hedjr-plugin-linux-x86_64 hedjr-plugin-linux-x86_64.sha256; do
+          curl --fail --location --silent --show-error --remote-name \
+            "https://github.com/hedjr/hedjr-plugin-sdk/releases/download/$HEDJR_PLUGIN_VERSION/$file"
+        done
+        sha256sum --check hedjr-plugin-linux-x86_64.sha256
+        mv hedjr-plugin-linux-x86_64 hedjr-plugin
+        chmod +x hedjr-plugin
+      )
+
+      hedjr-plugin validate @@wasm@@
+      hedjr-plugin package @@wasm@@ --out dist --expect-version "$VERSION"
+
+      echo "Uploading both files"
+      files="$PROJECT/packages/generic/hedjr-plugin-@@id@@/$VERSION"
+      for file in plugin.wasm hedjr-plugin.json; do
+        curl --fail-with-body --silent --show-error --header "JOB-TOKEN: $CI_JOB_TOKEN" \
+          --upload-file "dist/$file" "$files/$file"
+      done
+
+      # GitLab has no draft releases, so the release is created in one request,
+      # with the links to files that are already there.
+      echo "Publishing"
+      release="$(jq --null-input --arg version "$VERSION" --arg files "$files" '{
+        tag_name: $version,
+        name: $version,
+        description: $version,
+        assets: {links: [
+          {name: "plugin.wasm", url: "\($files)/plugin.wasm", direct_asset_path: "/plugin.wasm", link_type: "package"},
+          {name: "hedjr-plugin.json", url: "\($files)/hedjr-plugin.json", direct_asset_path: "/hedjr-plugin.json", link_type: "package"}
+        ]}
+      }')"
+      curl --fail-with-body --silent --show-error --request POST \
+        --header "JOB-TOKEN: $CI_JOB_TOKEN" --header "Content-Type: application/json" \
+        --data "$release" "$PROJECT/releases"
+
+      echo "Checking the published release"
+      for attempt in 1 2 3 4 5; do
+        if hedjr-plugin check-url "$CI_PROJECT_URL" --expect-version "$VERSION"; then
+          exit 0
+        fi
+        sleep 10
+      done
+      echo "$VERSION is published, but hedjr can't install it. See the message above." >&2
+      exit 1

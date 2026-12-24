@@ -1,0 +1,8 @@
+{
+  "id": "test-hostile",
+  "name": "Hostile",
+  "version": "0.1.0",
+  "description": "Test fixture: misbehaves on request so the host's sandbox limits can be tested",
+  "author": "hedjr",
+  "license": "MIT"
+}

@@ -1,0 +1,114 @@
+# Publishes a release when a version tag is pushed, which `just release` does.
+name: Release
+
+on:
+  push:
+    tags: ["*"]
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  VERSION: ${{ github.ref_name }}
+  TOKEN: ${{ github.token }}
+  # The hedjr-plugin that packages the release. It decides which plugin api the
+  # release is for, so it only changes when you change it.
+  HEDJR_PLUGIN_VERSION: "@@cli_version@@"
+
+jobs:
+  release:
+    # A label that your server's runners have. See the server's documentation.
+    runs-on: docker
+    container:
+      image: rust:1-bookworm
+    steps:
+      - name: Prepare
+        run: |
+          apt-get update
+          apt-get install --yes --no-install-recommends jq
+          cat > /usr/local/bin/api <<'SCRIPT'
+          #!/usr/bin/env bash
+          # api <method> <path> [curl options]
+          method="$1"; path="$2"; shift 2
+          exec curl --fail-with-body --silent --show-error --request "$method" \
+            --header "Authorization: token $TOKEN" "$@" \
+            "$GITHUB_SERVER_URL/api/v1/repos/$GITHUB_REPOSITORY$path"
+          SCRIPT
+          cat > /usr/local/bin/releases <<'SCRIPT'
+          #!/usr/bin/env bash
+          # releases <true|false>: ids of this version's drafts, or of its published release
+          set -euo pipefail
+          page=1
+          while true; do
+            list="$(api GET "/releases?limit=50&page=$page")"
+            [ "$(jq length <<<"$list")" -gt 0 ] || break
+            jq --raw-output --arg version "$VERSION" --argjson draft "$1" \
+              '.[] | select(.tag_name == $version and .draft == $draft) | .id' <<<"$list"
+            page=$((page + 1))
+          done
+          SCRIPT
+          chmod +x /usr/local/bin/api /usr/local/bin/releases
+
+      - name: Check that this version isn't published yet
+        run: |
+          published="$(releases false)"
+          if [ -n "$published" ]; then
+            echo "$VERSION is already published, and a published version can't change. Raise the version and release that." >&2
+            exit 1
+          fi
+
+      - name: Check out the tag
+        run: git clone --depth 1 --branch "$VERSION" "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" .
+
+      - name: Test and build
+        run: |
+          rustup target add wasm32-wasip2
+          cargo test
+          cargo build --release --target wasm32-wasip2
+
+      - name: Get hedjr-plugin
+        run: |
+          cd /usr/local/bin
+          for file in hedjr-plugin-linux-x86_64 hedjr-plugin-linux-x86_64.sha256; do
+            curl --fail --location --silent --show-error --remote-name \
+              "https://github.com/hedjr/hedjr-plugin-sdk/releases/download/$HEDJR_PLUGIN_VERSION/$file"
+          done
+          sha256sum --check hedjr-plugin-linux-x86_64.sha256
+          mv hedjr-plugin-linux-x86_64 hedjr-plugin
+          chmod +x hedjr-plugin
+
+      - name: Validate and package
+        run: |
+          hedjr-plugin validate @@wasm@@
+          hedjr-plugin package @@wasm@@ --out dist --expect-version "$VERSION"
+
+      - name: Delete the draft of a failed run
+        run: |
+          drafts="$(releases true)"
+          for id in $drafts; do
+            api DELETE "/releases/$id"
+          done
+
+      # A draft isn't public, so the release only appears once both files are in it.
+      - name: Publish
+        run: |
+          body="$(jq --null-input --arg version "$VERSION" \
+            '{tag_name: $version, name: $version, draft: true}')"
+          release="$(api POST /releases --header "Content-Type: application/json" --data "$body")"
+          id="$(jq --raw-output .id <<<"$release")"
+          for file in plugin.wasm hedjr-plugin.json; do
+            api POST "/releases/$id/assets?name=$file" --form "attachment=@dist/$file"
+          done
+          api PATCH "/releases/$id" --header "Content-Type: application/json" --data '{"draft": false}'
+
+      - name: Check the published release
+        run: |
+          for attempt in 1 2 3 4 5; do
+            if hedjr-plugin check-url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" --expect-version "$VERSION"; then
+              exit 0
+            fi
+            sleep 10
+          done
+          echo "$VERSION is published, but hedjr can't install it. See the message above." >&2
+          exit 1

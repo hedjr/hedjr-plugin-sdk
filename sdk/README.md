@@ -25,33 +25,34 @@ new SDK release.
 
 ## Writing a plugin
 
+The quickest start is `hedjr-plugin init`, which creates a project with a working
+importer, tests and a release workflow. See
+[Writing a plugin](https://hedjr.com/docs/writing-plugins.html) for the whole way
+from there to a published plugin.
+
+A plugin crate needs this in its `Cargo.toml`:
+
 ```toml
 [package]
 name = "hedjr-plugin-my-bank"
-version = "1.0.0"
-description = "Reads My Bank's CSV exports"
-authors = ["Your Name"]
-homepage = "https://code.example.com/you/hedjr-plugin-my-bank"
-license = "MIT"
+edition = "2021"
+publish = false
 
 [lib]
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-hedjr-plugin-sdk = "0.2"
+hedjr-plugin-sdk = "0.3"
 ```
 
+and implements one of the two importer traits:
 
 ```rust
-use hedjr_plugin_sdk::{BankTransactionImporter, ImportError, Metadata, Options, Row};
+use hedjr_plugin_sdk::{BankTransactionImporter, ImportError, Options, Row};
 
 pub struct MyBank;
 
 impl BankTransactionImporter for MyBank {
-    fn metadata() -> Metadata {
-        hedjr_plugin_sdk::metadata!(name: "My Bank CSV")
-    }
-    fn name() -> String { "My Bank CSV".into() }
     fn file_extensions() -> Vec<String> { vec!["csv".into()] }
     fn detect(filename: &str, head: &[u8]) -> u8 { /* ... */ }
     fn parse(data: &[u8], options: &Options) -> Result<Vec<Row>, ImportError> { /* ... */ }
@@ -60,12 +61,19 @@ impl BankTransactionImporter for MyBank {
 hedjr_plugin_sdk::export_bank_transaction_importer!(MyBank);
 ```
 
-`metadata!` writes only the display `name`. The `id` is derived from the crate
-name, which must be `hedjr-plugin-<id>` (`hedjr-plugin-my-bank` above gives id
-`my-bank`), and `version`, `description`, `authors`, `homepage` and `license`
-are read from `Cargo.toml` at compile time, so the plugin's metadata and its
-crate never drift apart. An unset `homepage` or `license` becomes `None`, and
-several authors are shown comma-separated.
+A plugin's id, name, version, description, author and licence aren't in the code.
+They are in `hedjr-plugin.json`, beside `Cargo.toml`:
+
+```json
+{
+  "id": "my-bank",
+  "name": "My Bank CSV",
+  "version": "1.0.0",
+  "description": "Imports CSV statements from My Bank",
+  "author": "Alex Example",
+  "license": "MIT OR Apache-2.0"
+}
+```
 
 Build with `cargo build --release --target wasm32-wasip2`. The generated
 bindings only exist for `wasm32`, so the same crate also builds natively and

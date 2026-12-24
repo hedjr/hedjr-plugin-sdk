@@ -1,0 +1,12 @@
+{
+  "schema": 1,
+  "id": "test-hostile",
+  "name": "Hostile",
+  "version": "0.1.0",
+  "description": "Test fixture: misbehaves on request so the host's sandbox limits can be tested",
+  "author": "hedjr",
+  "license": "MIT",
+  "api": "0.1",
+  "kind": "transactions",
+  "sha256": "c93590c7aadc5d0c0b9c84f85964fa5b7b8424fb23a8bb708b14197283335c3e"
+}

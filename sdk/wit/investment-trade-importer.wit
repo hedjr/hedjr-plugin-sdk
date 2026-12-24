@@ -2,17 +2,8 @@ package hedjr:plugin@0.1.0;
 
 /// Turns a broker's statement into trades. Like `bank-transaction-importer`,
 /// it gets no host capabilities: no filesystem, network, clock or environment.
-///
-/// It describes itself rather than exporting `plugin` alongside, so the two
-/// importer worlds share no exported interface and both can be generated
-/// into one SDK.
 interface investment-trade-importer {
-    use types.{plugin-metadata, option-spec, option-value, parsed-trade, import-error};
-
-    metadata: func() -> plugin-metadata;
-
-    /// Shown in the trade import dialog's format picker.
-    name: func() -> string;
+    use types.{option-spec, option-value, parsed-trade, import-error};
 
     /// Lower-case extensions without the dot, e.g. ["csv"].
     file-extensions: func() -> list<string>;

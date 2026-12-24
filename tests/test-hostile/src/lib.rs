@@ -4,28 +4,12 @@
 //! component.
 
 use hedjr_plugin_sdk::{
-    rust_decimal::Decimal, BankTransactionImporter, ImportError, Metadata, OptionSpec, Options, Row,
+    rust_decimal::Decimal, BankTransactionImporter, ImportError, OptionSpec, Options, Row,
 };
 
 pub struct Hostile;
 
 impl BankTransactionImporter for Hostile {
-    fn metadata() -> Metadata {
-        Metadata {
-            id: "test-hostile".to_string(),
-            name: "Hostile test plugin".to_string(),
-            version: env!("CARGO_PKG_VERSION").to_string(),
-            description: env!("CARGO_PKG_DESCRIPTION").to_string(),
-            author: "hedjr".to_string(),
-            homepage: None,
-            license: None,
-        }
-    }
-
-    fn name() -> String {
-        "Hostile".to_string()
-    }
-
     fn file_extensions() -> Vec<String> {
         vec!["hostile".to_string()]
     }

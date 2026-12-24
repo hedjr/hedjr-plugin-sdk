@@ -1,8 +1,8 @@
 [package]
 name = "hedjr-plugin"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
-description = "Command line tool that checks hedjr plugins the way hedjr does"
+description = "Command line tool that creates, checks and packages hedjr plugins"
 license = "MIT"
 repository = "https://github.com/hedjr/hedjr-plugin-sdk"
 publish = false
@@ -12,4 +12,10 @@ hedjr-plugin-host = { path = "../host" }
 anyhow = "1.0.80"
 clap = { version = "4", features = ["derive"] }
 serde_json = "1"
+# Knows which licences OSI has approved, for the community index's licence rule.
+spdx = "0.13.8"
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+
+[dev-dependencies]
+# Only to check that the workflow templates are valid.
+serde_yaml = "0.9"

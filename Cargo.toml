@@ -1,5 +1,7 @@
 [workspace]
 members = ["sdk", "host", "cli", "tests/test-hostile"]
+# The tests of cli create projects in here, which stand on their own.
+exclude = ["target"]
 default-members = ["sdk", "host", "cli"]
 resolver = "2"
 

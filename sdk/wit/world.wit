@@ -2,7 +2,6 @@ package hedjr:plugin@0.1.0;
 
 /// Shown in hedjr as "Bank Transaction Import".
 world bank-transaction-import {
-    export plugin;
     export bank-transaction-importer;
 }
 

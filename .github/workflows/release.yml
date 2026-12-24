@@ -1,0 +1,134 @@
+# Publishes the hedjr-plugin tool when a version is tagged. The SDK itself is
+# published to crates.io by hand, before the tag is pushed.
+name: Release
+
+on:
+  push:
+    tags: ["*"]
+
+permissions:
+  contents: read
+
+concurrency: release-${{ github.ref }}
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  CARGO_TERM_COLOR: always
+  VERSION: ${{ github.ref_name }}
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check that the tag is the version of all three crates
+        run: |
+          for crate in sdk host cli; do
+            if ! grep --quiet --line-regexp --fixed-strings "version = \"$VERSION\"" "$crate/Cargo.toml"; then
+              echo "::error::The tag is $VERSION, but $crate/Cargo.toml has another version."
+              exit 1
+            fi
+          done
+
+  test:
+    needs: version
+    uses: ./.github/workflows/test.yml
+
+  build:
+    needs: test
+    strategy:
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-musl
+            file: hedjr-plugin-linux-x86_64
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            file: hedjr-plugin-macos-arm64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal --target "${{ matrix.target }}"
+          rustup default stable
+      # The TLS library has some C and assembly in it.
+      - name: Install the musl compiler
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes musl-tools
+      - name: Build
+        env:
+          MACOSX_DEPLOYMENT_TARGET: "11.0"
+        run: |
+          cargo build --locked --release --target "${{ matrix.target }}" -p hedjr-plugin
+          mkdir dist
+          cp "target/${{ matrix.target }}/release/hedjr-plugin" "dist/${{ matrix.file }}"
+          strip "dist/${{ matrix.file }}"
+      # On macOS, stripping removes the ad-hoc signature that Apple silicon
+      # needs to run a program at all.
+      - name: Sign
+        if: runner.os == 'macOS'
+        run: codesign --force --sign - "dist/${{ matrix.file }}"
+      - name: Check the version it reports
+        run: |
+          reported="$("dist/${{ matrix.file }}" --version)"
+          echo "$reported"
+          [[ "$reported" == "hedjr-plugin $VERSION "* ]]
+      # Alpine has no glibc, so only a statically linked program runs there.
+      - name: Try it in Alpine
+        if: runner.os == 'Linux'
+        run: |
+          docker run --rm --volume "$PWD:/repo:ro" --workdir /tmp alpine:3 sh -euc '
+            tool=/repo/dist/${{ matrix.file }}
+            "$tool" init my-bank --name "My Bank" --kind trades --description Test --author Test
+            "$tool" validate /repo/host/tests/fixtures/test-hostile/plugin.wasm \
+              --manifest /repo/tests/test-hostile/hedjr-plugin.json
+          '
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.file }}
+          path: dist/${{ matrix.file }}
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Write the checksums
+        run: |
+          cd dist
+          for file in hedjr-plugin-linux-x86_64 hedjr-plugin-macos-arm64; do
+            sha256sum "$file" > "$file.sha256"
+          done
+      # A draft isn't public, so "latest" only points here once all four files
+      # are in place.
+      - name: Publish
+        run: |
+          releases="$(gh api --paginate "repos/$GH_REPO/releases" \
+            --jq '.[] | select(.tag_name == env.VERSION) | "\(.id) \(.draft)"')"
+          while read -r id draft; do
+            [ -n "$id" ] || continue
+            if [ "$draft" != true ]; then
+              echo "::error::$VERSION is already published. Release a new version instead."
+              exit 1
+            fi
+            gh api --method DELETE "repos/$GH_REPO/releases/$id"
+          done <<<"$releases"
+          gh release create "$VERSION" --verify-tag --draft --title "$VERSION" --notes "" \
+            dist/hedjr-plugin-linux-x86_64 dist/hedjr-plugin-linux-x86_64.sha256 \
+            dist/hedjr-plugin-macos-arm64 dist/hedjr-plugin-macos-arm64.sha256
+          gh release edit "$VERSION" --draft=false --latest

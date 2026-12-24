@@ -1,23 +1,4 @@
-use {
-    chrono::NaiveDate,
-    rust_decimal::Decimal,
-    std::fmt,
-};
-
-/// Describes the plugin. `version` must match the release tag the plugin is
-/// published under. Usually built with the `metadata!` macro, which takes only
-/// `name`: `id` is derived from the crate name (`hedjr-plugin-<id>`) and the
-/// rest is read from the crate's `Cargo.toml`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Metadata {
-    pub id: String,
-    pub name: String,
-    pub version: String,
-    pub description: String,
-    pub author: String,
-    pub homepage: Option<String>,
-    pub license: Option<String>,
-}
+use {chrono::NaiveDate, rust_decimal::Decimal, std::fmt};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OptionKind {

@@ -8,23 +8,12 @@ macro_rules! export_bank_transaction_importer {
         #[cfg(target_arch = "wasm32")]
         const _: () = {
             use $crate::bindings::{
-                hedjr::plugin::types as wit,
-                exports::hedjr::plugin::{bank_transaction_importer, plugin},
+                exports::hedjr::plugin::bank_transaction_importer, hedjr::plugin::types as wit,
             };
 
             pub struct HedjrPluginExport;
 
-            impl plugin::Guest for HedjrPluginExport {
-                fn metadata() -> wit::PluginMetadata {
-                    $crate::__export::metadata(<$importer as $crate::BankTransactionImporter>::metadata())
-                }
-            }
-
             impl bank_transaction_importer::Guest for HedjrPluginExport {
-                fn name() -> String {
-                    <$importer as $crate::BankTransactionImporter>::name()
-                }
-
                 fn file_extensions() -> Vec<String> {
                     <$importer as $crate::BankTransactionImporter>::file_extensions()
                 }
@@ -45,7 +34,9 @@ macro_rules! export_bank_transaction_importer {
                     options: Vec<wit::OptionValue>,
                 ) -> Result<Vec<wit::ParsedTransaction>, wit::ImportError> {
                     let options = $crate::__export::options(options);
-                    $crate::__export::rows(<$importer as $crate::BankTransactionImporter>::parse(&data, &options))
+                    $crate::__export::rows(<$importer as $crate::BankTransactionImporter>::parse(
+                        &data, &options,
+                    ))
                 }
             }
 
@@ -64,22 +55,12 @@ macro_rules! export_investment_trade_importer {
         #[cfg(target_arch = "wasm32")]
         const _: () = {
             use $crate::bindings::trade::{
-                hedjr::plugin::types as wit, exports::hedjr::plugin::investment_trade_importer,
+                exports::hedjr::plugin::investment_trade_importer, hedjr::plugin::types as wit,
             };
 
             pub struct HedjrPluginExport;
 
             impl investment_trade_importer::Guest for HedjrPluginExport {
-                fn metadata() -> wit::PluginMetadata {
-                    $crate::__export::trade::metadata(
-                        <$importer as $crate::InvestmentTradeImporter>::metadata(),
-                    )
-                }
-
-                fn name() -> String {
-                    <$importer as $crate::InvestmentTradeImporter>::name()
-                }
-
                 fn file_extensions() -> Vec<String> {
                     <$importer as $crate::InvestmentTradeImporter>::file_extensions()
                 }
@@ -116,19 +97,9 @@ macro_rules! export_investment_trade_importer {
 #[cfg(target_arch = "wasm32")]
 #[doc(hidden)]
 pub mod __export {
-    use crate::{bindings::hedjr::plugin::types as wit, ImportError, Metadata, OptionKind, OptionSpec, Options, Row};
-
-    pub fn metadata(m: Metadata) -> wit::PluginMetadata {
-        wit::PluginMetadata {
-            id: m.id,
-            name: m.name,
-            version: m.version,
-            description: m.description,
-            author: m.author,
-            homepage: m.homepage,
-            license: m.license,
-        }
-    }
+    use crate::{
+        bindings::hedjr::plugin::types as wit, ImportError, OptionKind, OptionSpec, Options, Row,
+    };
 
     pub fn option_spec(o: OptionSpec) -> wit::OptionSpec {
         wit::OptionSpec {
@@ -162,7 +133,9 @@ pub mod __export {
                     external_id: row.external_id,
                 })
                 .collect()),
-            Err(ImportError::InvalidFormat(message)) => Err(wit::ImportError::InvalidFormat(message)),
+            Err(ImportError::InvalidFormat(message)) => {
+                Err(wit::ImportError::InvalidFormat(message))
+            }
             Err(ImportError::Unsupported(message)) => Err(wit::ImportError::Unsupported(message)),
         }
     }
@@ -170,21 +143,9 @@ pub mod __export {
     /// The same conversions for the trade importer world's copy of the types.
     pub mod trade {
         use crate::{
-            bindings::trade::hedjr::plugin::types as wit, ImportError, Metadata, OptionKind,
-            OptionSpec, Options, TradeKind, TradeRow,
+            bindings::trade::hedjr::plugin::types as wit, ImportError, OptionKind, OptionSpec,
+            Options, TradeKind, TradeRow,
         };
-
-        pub fn metadata(m: Metadata) -> wit::PluginMetadata {
-            wit::PluginMetadata {
-                id: m.id,
-                name: m.name,
-                version: m.version,
-                description: m.description,
-                author: m.author,
-                homepage: m.homepage,
-                license: m.license,
-            }
-        }
 
         pub fn option_spec(o: OptionSpec) -> wit::OptionSpec {
             wit::OptionSpec {
@@ -233,7 +194,9 @@ pub mod __export {
                 Err(ImportError::InvalidFormat(message)) => {
                     Err(wit::ImportError::InvalidFormat(message))
                 }
-                Err(ImportError::Unsupported(message)) => Err(wit::ImportError::Unsupported(message)),
+                Err(ImportError::Unsupported(message)) => {
+                    Err(wit::ImportError::Unsupported(message))
+                }
             }
         }
     }

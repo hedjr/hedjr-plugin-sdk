@@ -1,0 +1,46 @@
+# The project's public address, such as
+# https://github.com/you/hedjr-plugin-@@id@@. Only `just verify-release` uses it.
+url := "@@url@@"
+
+wasm := env("CARGO_TARGET_DIR", "target") / "wasm32-wasip2/release/@@crate@@.wasm"
+
+# Lets `just dev` take a folder with spaces in its name.
+set positional-arguments
+
+[private]
+default:
+    @just --list --unsorted
+
+# Install the WebAssembly target, and check that hedjr-plugin is available
+setup:
+    rustup target add wasm32-wasip2
+    hedjr-plugin --version
+
+# Run the tests
+test:
+    cargo test
+
+# Build the plugin and put it in a local plugins folder, to try it in hedjr
+dev *folder: _build
+    hedjr-plugin dev {{ quote(wasm) }} "$@"
+
+# Run the tests, build the plugin and check that it can be published
+check: test _build
+    hedjr-plugin validate {{ quote(wasm) }}
+
+@@publish_recipe@@
+
+# Check the published release as hedjr would when installing it
+verify-release:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    url={{ quote(url) }}
+    if [ -z "$url" ]; then
+        echo "Set url at the top of the justfile to your project's public address first." >&2
+        exit 1
+    fi
+    version="$(hedjr-plugin show version)"
+    hedjr-plugin check-url "$url" --expect-version "$version"
+
+_build:
+    cargo build --release --target wasm32-wasip2

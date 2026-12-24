@@ -1,19 +1,8 @@
 package hedjr:plugin@0.1.0;
 
-/// Types shared by every hedjr plugin world.
+/// Types shared by every hedjr plugin world. A plugin's id, name, version and
+/// other details aren't part of the contract: they are in `hedjr-plugin.json`.
 interface types {
-    /// Describes the plugin itself. `id` is stable for the life of the plugin
-    /// and `version` must match the release tag it is published under.
-    record plugin-metadata {
-        id: string,
-        name: string,
-        version: string,
-        description: string,
-        author: string,
-        homepage: option<string>,
-        license: option<string>,
-    }
-
     variant option-kind {
         text,
         boolean,

@@ -5,9 +5,6 @@ package hedjr:plugin@0.1.0;
 interface bank-transaction-importer {
     use types.{option-spec, option-value, parsed-transaction, import-error};
 
-    /// Shown in the import dialog's format picker.
-    name: func() -> string;
-
     /// Lower-case extensions without the dot, e.g. ["csv"].
     file-extensions: func() -> list<string>;
 
