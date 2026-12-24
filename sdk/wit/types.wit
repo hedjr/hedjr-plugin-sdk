@@ -1,0 +1,92 @@
+package hedjr:plugin@0.1.0;
+
+/// Types shared by every hedjr plugin world.
+interface types {
+    /// Describes the plugin itself. `id` is stable for the life of the plugin
+    /// and `version` must match the release tag it is published under.
+    record plugin-metadata {
+        id: string,
+        name: string,
+        version: string,
+        description: string,
+        author: string,
+        homepage: option<string>,
+        license: option<string>,
+    }
+
+    variant option-kind {
+        text,
+        boolean,
+        select(list<string>),
+    }
+
+    /// A user-facing setting the host renders in the import dialog.
+    record option-spec {
+        key: string,
+        label: string,
+        kind: option-kind,
+        default-value: option<string>,
+        help: option<string>,
+    }
+
+    /// A setting's value as chosen by the user. Booleans are "true"/"false".
+    record option-value {
+        key: string,
+        value: string,
+    }
+
+    /// One row of a statement. Amounts are signed decimal strings (inflow
+    /// positive, outflow negative) so no precision is lost to floats.
+    record parsed-transaction {
+        /// YYYY-MM-DD
+        date: string,
+        amount: string,
+        payee: option<string>,
+        memo: option<string>,
+        /// A bank-assigned identifier (e.g. OFX FITID), when the format has one.
+        external-id: option<string>,
+    }
+
+    /// What a trade does. A reinvested dividend is a dividend paid out and
+    /// spent on new units straight away; the host records it as both.
+    enum trade-kind {
+        buy,
+        sell,
+        dividend,
+        reinvested-dividend,
+        shares-in,
+        shares-out,
+    }
+
+    /// One trade from a broker's statement. Decimals are strings, as in
+    /// `parsed-transaction`, and all of them are unsigned.
+    record parsed-trade {
+        /// YYYY-MM-DD
+        date: string,
+        kind: trade-kind,
+        isin: option<string>,
+        /// A ticker, for formats that have one but no ISIN.
+        symbol: option<string>,
+        security-name: string,
+        /// Units bought, sold or moved; "0" for a dividend.
+        quantity: string,
+        /// Per unit, as the broker quotes it. The host derives the price it
+        /// stores from `amount` and `quantity`, so cash comes out exact.
+        price: option<string>,
+        /// What the units traded were worth, fees excluded: the cash a buy
+        /// cost before costs, a sale's proceeds before costs, or for a
+        /// (reinvested) dividend, the dividend itself.
+        amount: string,
+        fee: option<string>,
+        /// Stable across exports of the same trade, so importing a file
+        /// twice adds nothing. A hash of the row will do.
+        external-id: option<string>,
+    }
+
+    variant import-error {
+        /// The file is malformed or not in the format this importer reads.
+        invalid-format(string),
+        /// The file is valid but uses something this importer doesn't handle.
+        unsupported(string),
+    }
+}

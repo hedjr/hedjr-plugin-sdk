@@ -1,0 +1,21 @@
+package hedjr:plugin@0.1.0;
+
+/// Turns an uploaded statement into transactions. Importers get no host
+/// capabilities: no filesystem, network, clock or environment.
+interface bank-transaction-importer {
+    use types.{option-spec, option-value, parsed-transaction, import-error};
+
+    /// Shown in the import dialog's format picker.
+    name: func() -> string;
+
+    /// Lower-case extensions without the dot, e.g. ["csv"].
+    file-extensions: func() -> list<string>;
+
+    options: func() -> list<option-spec>;
+
+    /// How confident the importer is (0-100) that it can read this file,
+    /// given its name and up to the first 4096 bytes. 0 means "not mine".
+    detect: func(filename: string, head: list<u8>) -> u8;
+
+    parse: func(data: list<u8>, options: list<option-value>) -> result<list<parsed-transaction>, import-error>;
+}

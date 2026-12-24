@@ -1,0 +1,23 @@
+[package]
+name = "hedjr-plugin-host"
+version = "0.2.0"
+edition = "2021"
+description = "Loads, checks, runs and downloads hedjr plugins, for hedjr and the hedjr-plugin tool"
+license = "MIT"
+repository = "https://github.com/hedjr/hedjr-plugin-sdk"
+publish = false
+
+[dependencies]
+# For API_VERSION. The contract itself is read from ../sdk/wit.
+hedjr-plugin-sdk = { path = "../sdk" }
+chrono = "0.4"
+log = "0.4"
+reqwest = { version = "0.12", features = ["json", "rustls-tls"], default-features = false }
+rust_decimal = "1.34"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+thiserror = "1.0.57"
+# Plugin runtime. 38 is the newest release whose MSRV (1.88) this toolchain meets.
+wasmtime = { version = "38", default-features = false, features = ["cranelift", "component-model", "runtime", "parallel-compilation", "std"] }
+wasmtime-wasi = { version = "38", default-features = false, features = ["p2"] }

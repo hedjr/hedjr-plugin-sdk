@@ -1,0 +1,23 @@
+[package]
+name = "hedjr-plugin-sdk"
+version = "0.2.0"
+edition = "2021"
+description = "Rust SDK for writing hedjr plugins"
+license = "MIT OR Apache-2.0"
+readme = "README.md"
+repository = "https://github.com/hedjr/hedjr-plugin-sdk"
+documentation = "https://docs.rs/hedjr-plugin-sdk"
+keywords = ["hedjr", "plugin", "wasm", "budget", "wit"]
+categories = ["wasm", "finance", "api-bindings"]
+# wit/ must be in the package - the bindings are generated from it at build
+# time.
+include = ["src/**", "wit/**", "README.md", "LICENSE-MIT", "LICENSE-APACHE"]
+
+[dependencies]
+chrono = { version = "0.4", default-features = false, features = ["std"] }
+rust_decimal = { version = "1.34", default-features = false, features = ["std"] }
+
+# The component bindings only exist when building the plugin for WebAssembly,
+# so plugin crates can also be built and unit-tested natively.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wit-bindgen = "0.46"

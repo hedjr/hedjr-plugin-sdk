@@ -1,0 +1,148 @@
+//! What plugins declare about themselves, and the rows they return.
+
+use {
+    chrono::NaiveDate,
+    rust_decimal::Decimal,
+    serde::{Deserialize, Serialize},
+};
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginMetadata {
+    pub id: String,
+    pub name: String,
+    pub version: String,
+    pub description: String,
+    pub author: String,
+    pub homepage: Option<String>,
+    pub license: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum OptionKind {
+    Text,
+    Boolean,
+    Select { choices: Vec<String> },
+}
+
+/// A setting an importer declares, rendered in the import dialog.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportOption {
+    pub key: String,
+    pub label: String,
+    pub kind: OptionKind,
+    pub default_value: Option<String>,
+    pub help: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OptionValue {
+    pub key: String,
+    pub value: String,
+}
+
+/// Which importer world a plugin implements.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PluginKind {
+    /// Bank statements into transactions.
+    Transactions,
+    /// Broker statements into investment trades.
+    Trades,
+}
+
+/// One statement row as read by an importer plugin, before it is matched to a
+/// payee, category and existing transactions.
+#[derive(Debug, PartialEq)]
+pub struct ParsedTransaction {
+    pub date: NaiveDate,
+    pub payee_name: Option<String>,
+    pub memo: Option<String>,
+    pub total: Decimal,
+}
+
+/// What a row of a broker's statement does, as a trade importer reports it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ImportedTradeKind {
+    Buy,
+    Sell,
+    Dividend,
+    /// A dividend spent on new units straight away, recorded as a dividend
+    /// and a buy on the same day.
+    ReinvestedDividend,
+    SharesIn,
+    SharesOut,
+}
+
+/// One validated row from a trade importer. Every decimal is unsigned.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ParsedTrade {
+    pub date: NaiveDate,
+    pub kind: ImportedTradeKind,
+    pub isin: Option<String>,
+    pub symbol: Option<String>,
+    pub security_name: String,
+    pub quantity: Decimal,
+    /// The broker's quoted price, stored as is.
+    pub price: Option<Decimal>,
+    /// The money moved, fees excluded; the dividend, for a reinvestment.
+    pub amount: Decimal,
+    pub fee: Option<Decimal>,
+    pub external_id: Option<String>,
+}
+
+/// Whether an ISIN is well formed: two letters, nine letters or digits, and
+/// a check digit that matches (ISO 6166, Luhn over the letters as numbers).
+pub fn is_valid_isin(isin: &str) -> bool {
+    let bytes = isin.as_bytes();
+    if bytes.len() != 12
+        || !bytes[..2].iter().all(u8::is_ascii_uppercase)
+        || !bytes[2..11]
+            .iter()
+            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+        || !bytes[11].is_ascii_digit()
+    {
+        return false;
+    }
+    let digits: Vec<u32> = bytes
+        .iter()
+        .flat_map(|b| {
+            if b.is_ascii_digit() {
+                vec![u32::from(b - b'0')]
+            } else {
+                let n = u32::from(b - b'A') + 10;
+                vec![n / 10, n % 10]
+            }
+        })
+        .collect();
+    let sum: u32 = digits
+        .iter()
+        .rev()
+        .enumerate()
+        .map(|(i, d)| {
+            if i % 2 == 1 {
+                let doubled = d * 2;
+                doubled / 10 + doubled % 10
+            } else {
+                *d
+            }
+        })
+        .sum();
+    sum % 10 == 0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn isin_check_digit() {
+        assert!(is_valid_isin("IE00BK5BQT80"));
+        assert!(is_valid_isin("US0378331005"));
+        assert!(is_valid_isin("IE00B4L5Y983"));
+        assert!(!is_valid_isin("IE00BK5BQT81"));
+        assert!(!is_valid_isin("AAPL"));
+    }
+}

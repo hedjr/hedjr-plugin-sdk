@@ -1,0 +1,36 @@
+[workspace]
+members = ["sdk", "host", "cli", "tests/test-hostile"]
+default-members = ["sdk", "host", "cli"]
+resolver = "2"
+
+# wasmtime compiles plugin components with cranelift at runtime. Left
+# unoptimised in the dev profile, that takes seconds per plugin in `cargo run`
+# and in tests, so the compiler is optimised even in debug builds.
+[profile.dev.package.cranelift-codegen]
+opt-level = 3
+[profile.dev.package.cranelift-frontend]
+opt-level = 3
+[profile.dev.package.cranelift-bforest]
+opt-level = 3
+[profile.dev.package.cranelift-entity]
+opt-level = 3
+[profile.dev.package.cranelift-assembler-x64]
+opt-level = 3
+[profile.dev.package.regalloc2]
+opt-level = 3
+[profile.dev.package.wasmtime-internal-cranelift]
+opt-level = 3
+[profile.dev.package.wasmtime-environ]
+opt-level = 3
+[profile.dev.package.wasmparser]
+opt-level = 3
+
+# The test plugin is compiled to WebAssembly with this profile. Small
+# artifacts matter more than build time.
+[profile.plugin]
+inherits = "release"
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"
