@@ -48,9 +48,11 @@ On other systems, build it from this repository with
 cargo test --workspace
 ```
 
-The sandbox tests run a compiled copy of `tests/test-hostile`, which is
-committed. After changing it or the contract, rebuild it with `just fixtures`.
-That needs `rustup target add wasm32-wasip2`.
+The sandbox tests run a compiled copy of `tests/test-hostile`, a plugin that
+misbehaves on purpose. The copy is committed in
+`host/tests/fixtures/test-hostile/`. After changing the plugin or the contract,
+rebuild it with `just fixtures`. That needs `rustup target add wasm32-wasip2`.
+hedjr's own tests use a copy of the same plugin.
 
 The tests of generated projects also need that target and
 [just](https://just.systems), and are skipped without them.
@@ -60,8 +62,14 @@ number. Pushing the tag publishes the tool. Before that, publish `hedjr-plugin-s
 to crates.io with `just publish-sdk`, because new projects need it to build. Try
 `just publish-sdk --dry-run` first: a published version can't be replaced.
 
-`API_VERSION` in `sdk/src/lib.rs` is the version of the contract, and has to match
-the WIT package version.
+The contract is the `*.wit` files in `sdk/wit/`, the only copy: the SDK and
+`host/src/runtime.rs` both generate their bindings from it. `API_VERSION` in
+`sdk/src/lib.rs` is its version, which the host uses too, and has to match the WIT
+package version. Any change that isn't purely additive needs a new version of both.
+
+The documentation for plugin authors is on
+[the website](https://hedjr.com/docs/writing-plugins.html), so a change to the
+contract, the tool or the file formats needs a change there too.
 
 ## Contributing
 
