@@ -19,6 +19,16 @@ const FIXTURE: &str = concat!(
     "/../host/tests/fixtures/test-hostile"
 );
 
+const NOTIFIER: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../host/tests/fixtures/test-notifier/plugin.wasm"
+);
+
+const HTTP_IMPORTER: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../host/tests/fixtures/test-http-importer/plugin.wasm"
+);
+
 /// An empty folder of its own for a test.
 fn folder() -> PathBuf {
     static COUNT: AtomicUsize = AtomicUsize::new(0);
@@ -55,6 +65,22 @@ fn project(changes: Value) -> PathBuf {
     }
     fs::write(dir.join("hedjr-plugin.json"), manifest.to_string()).unwrap();
     dir
+}
+
+/// As [`project`], with a built notification plugin and these settings.
+fn notifier(settings: Value) -> PathBuf {
+    let dir = project(json!({"settings": settings}));
+    fs::copy(NOTIFIER, dir.join("built.wasm")).unwrap();
+    dir
+}
+
+fn bot_settings() -> Value {
+    json!([
+        {"key": "server", "type": "server", "default": "https://api.example.com",
+         "editable": false},
+        {"key": "chat", "label": "Chat ID", "type": "text", "required": true},
+        {"key": "token", "label": "Bot token", "type": "secret"},
+    ])
 }
 
 fn command(dir: &Path, args: &[&str]) -> Command {
@@ -155,6 +181,8 @@ fn package_writes_nothing_when_a_check_fails() {
         (json!({"licence": "MIT"}), "'licence'"),
         (json!({"version": "1.1"}), "not a valid version"),
         (json!({"id": "ofx"}), "core plugin"),
+        (json!({"id": "ntfy"}), "core plugin"),
+        (json!({"settings": bot_settings()}), "imports transactions"),
     ] {
         let dir = project(changes);
         let error = fails(&dir, &PACKAGE);
@@ -186,10 +214,89 @@ fn package_can_expect_a_version() {
 
 #[test]
 fn package_accepts_a_core_id_only_when_told_to() {
-    let dir = project(json!({"id": "ofx"}));
     let mut args = PACKAGE.to_vec();
     args.push("--allow-core");
-    succeeds(&dir, &args);
+    for id in ["ofx", "ntfy"] {
+        succeeds(&project(json!({"id": id})), &args);
+    }
+}
+
+#[test]
+fn package_keeps_the_settings_of_a_notification_plugin() {
+    let dir = notifier(bot_settings());
+    succeeds(&dir, &PACKAGE);
+    let manifest: Value =
+        serde_json::from_slice(&fs::read(dir.join("out/dist/hedjr-plugin.json")).unwrap()).unwrap();
+    assert_eq!(manifest["kind"], "notifications");
+    assert_eq!(manifest["settings"], bot_settings());
+}
+
+#[test]
+fn package_needs_a_server_for_a_notification_plugin() {
+    for settings in [json!([]), json!([bot_settings()[1]])] {
+        let dir = notifier(settings);
+        let error = fails(&dir, &PACKAGE);
+        assert!(error.contains("couldn't send anything"), "{error}");
+        assert!(!dir.join("out").exists());
+    }
+}
+
+#[test]
+fn validate_prints_what_a_notification_plugin_connects_to_and_asks_for() {
+    let output = succeeds(&notifier(bot_settings()), &["validate", "built.wasm"]);
+    for line in [
+        "kind         notifications\n",
+        "connects to  api.example.com\n",
+        "setting      server (server, fixed, default \"https://api.example.com\")\n",
+        "setting      chat (text, required): Chat ID\n",
+        "setting      token (secret): Bot token\n",
+    ] {
+        assert!(output.contains(line), "{line}{output}");
+    }
+    assert!(!output.contains("files "), "{output}");
+
+    let own = json!([{"key": "server", "label": "Server", "type": "server"}]);
+    let output = succeeds(&notifier(own), &["validate", "built.wasm"]);
+    assert!(
+        output.contains("connects to  a server the user enters\n"),
+        "{output}"
+    );
+}
+
+#[test]
+fn validate_prints_the_same_as_before_for_an_importer() {
+    let output = succeeds(&project(json!({})), &["validate", "built.wasm"]);
+    let labels: Vec<&str> = output
+        .lines()
+        .take_while(|line| !line.is_empty())
+        .map(|line| line.split_whitespace().next().unwrap())
+        .collect();
+    assert_eq!(
+        labels,
+        [
+            "id",
+            "name",
+            "version",
+            "author",
+            "description",
+            "license",
+            "kind",
+            "sha256",
+            "files",
+            "option"
+        ]
+    );
+}
+
+#[test]
+fn an_importer_that_wants_web_requests_is_refused() {
+    let dir = project(json!({}));
+    fs::copy(HTTP_IMPORTER, dir.join("built.wasm")).unwrap();
+    let error = fails(&dir, &["validate", "built.wasm"]);
+    assert!(
+        error.contains("only a notification plugin can do"),
+        "{error}"
+    );
 }
 
 #[test]
@@ -321,7 +428,10 @@ mod check_url {
     /// A Forgejo-like server with a release of a project with `changes`, whose
     /// published manifest is passed through `edit`.
     fn publish(changes: Value, edit: impl FnOnce(&mut Value)) -> Server {
-        let dir = project(changes);
+        publish_from(project(changes), edit)
+    }
+
+    fn publish_from(dir: PathBuf, edit: impl FnOnce(&mut Value)) -> Server {
         let mut args = PACKAGE.to_vec();
         args.push("--allow-core");
         succeeds(&dir, &args);
@@ -367,6 +477,19 @@ mod check_url {
                 "kind": "transactions", "license": "MIT",
             })
         );
+    }
+
+    #[test]
+    fn prints_the_settings_of_a_notification_plugin() {
+        let server = publish_from(notifier(bot_settings()), |_| {});
+        let output = succeeds(&folder(), &["check-url", &url(&server)]);
+        assert!(output.contains("connects to  api.example.com"), "{output}");
+        assert!(output.contains("token (secret): Bot token"), "{output}");
+
+        let output = succeeds(&folder(), &["check-url", &url(&server), "--json"]);
+        let details: Value = serde_json::from_str(&output).unwrap();
+        assert_eq!(details["kind"], "notifications");
+        assert_eq!(details["settings"], bot_settings());
     }
 
     #[test]

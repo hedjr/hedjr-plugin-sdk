@@ -1,3 +1,5 @@
+plugins := env("CARGO_TARGET_DIR", "target") / "wasm32-wasip2/plugin"
+
 # List the available recipes
 default:
     @just --list
@@ -5,17 +7,23 @@ default:
 test:
     cargo test --workspace
 
-# Rebuild the misbehaving plugin the sandbox tests run. Both files are
-# committed, so the tests don't need the wasm toolchain.
+# Rebuild the misbehaving plugins the sandbox tests run. Their files are
+# committed, so the tests don't need the wasm toolchain. The last one can't be
+# packaged, because no hedjr may load it.
 # Requires `rustup target add wasm32-wasip2`. RUSTFLAGS keeps the path of your
-# home directory out of the plugin.
-[doc("Rebuild the plugin the sandbox tests run")]
+# home directory out of the plugins.
+[doc("Rebuild the plugins the sandbox tests run")]
 fixtures:
     RUSTFLAGS="--remap-path-prefix=$HOME=~" \
-        cargo build --profile plugin --target wasm32-wasip2 -p hedjr-plugin-test-hostile
-    cargo run -p hedjr-plugin -- package \
-        {{env("CARGO_TARGET_DIR", "target")}}/wasm32-wasip2/plugin/hedjr_plugin_test_hostile.wasm \
+        cargo build --profile plugin --target wasm32-wasip2 -p hedjr-plugin-test-hostile \
+        -p hedjr-plugin-test-notifier -p hedjr-plugin-test-http-importer
+    cargo run -p hedjr-plugin -- package {{plugins}}/hedjr_plugin_test_hostile.wasm \
         --manifest tests/test-hostile/hedjr-plugin.json --out host/tests/fixtures/test-hostile
+    cargo run -p hedjr-plugin -- package {{plugins}}/hedjr_plugin_test_notifier.wasm \
+        --manifest tests/test-notifier/hedjr-plugin.json --out host/tests/fixtures/test-notifier
+    mkdir -p host/tests/fixtures/test-http-importer
+    cp {{plugins}}/hedjr_plugin_test_http_importer.wasm \
+        host/tests/fixtures/test-http-importer/plugin.wasm
 
 # Publish hedjr-plugin-sdk to crates.io, before pushing the version's tag.
 # It asks first, because a published version can never be replaced or deleted.

@@ -9,3 +9,9 @@ world bank-transaction-import {
 world investment-trade-import {
     export investment-trade-importer;
 }
+
+/// Shown in hedjr as "Notifications". The only world with network access.
+world notification-delivery {
+    import http;
+    export notifier;
+}

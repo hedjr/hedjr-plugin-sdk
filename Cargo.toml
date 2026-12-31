@@ -1,5 +1,12 @@
 [workspace]
-members = ["sdk", "host", "cli", "tests/test-hostile"]
+members = [
+    "sdk",
+    "host",
+    "cli",
+    "tests/test-hostile",
+    "tests/test-notifier",
+    "tests/test-http-importer",
+]
 # The tests of cli create projects in here, which stand on their own.
 exclude = ["target"]
 default-members = ["sdk", "host", "cli"]
@@ -27,7 +34,7 @@ opt-level = 3
 [profile.dev.package.wasmparser]
 opt-level = 3
 
-# The test plugin is compiled to WebAssembly with this profile. Small
+# The test plugins are compiled to WebAssembly with this profile. Small
 # artifacts matter more than build time.
 [profile.plugin]
 inherits = "release"

@@ -1,6 +1,6 @@
 [package]
 name = "hedjr-plugin-host"
-version = "0.3.0"
+version = "0.4.0"
 edition = "2021"
 description = "Loads, checks, runs and downloads hedjr plugins, for hedjr and the hedjr-plugin tool"
 license = "MIT"
@@ -18,9 +18,12 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
 thiserror = "1.0.57"
+tokio = { version = "1", features = ["net", "rt", "time"] }
+url = "2"
 # Plugin runtime. 38 is the newest release whose MSRV (1.88) this toolchain meets.
 wasmtime = { version = "38", default-features = false, features = ["cranelift", "component-model", "runtime", "parallel-compilation", "std"] }
 wasmtime-wasi = { version = "38", default-features = false, features = ["p2"] }
 
 [dev-dependencies]
-tokio = { version = "1", features = ["macros", "rt"] }
+log = { version = "0.4", features = ["std"] }
+tokio = { version = "1", features = ["macros"] }

@@ -1,0 +1,10 @@
+[package]
+name = "hedjr-plugin-test-notifier"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+hedjr-plugin-sdk = { path = "../../sdk" }

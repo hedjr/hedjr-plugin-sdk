@@ -1,10 +1,13 @@
 //! Test fixture, never bundled or published. The `mode` option makes `parse`
-//! spin forever, allocate without bound, or panic, so the host's fuel and
-//! memory limits and its trap handling can be tested against a real
-//! component.
+//! spin forever, allocate without bound, panic, or try to reach the network
+//! itself, so the host's fuel and memory limits, its trap handling and its
+//! sandbox can be tested against a real component.
 
-use hedjr_plugin_sdk::{
-    rust_decimal::Decimal, BankTransactionImporter, ImportError, OptionSpec, Options, Row,
+use {
+    hedjr_plugin_sdk::{
+        rust_decimal::Decimal, BankTransactionImporter, ImportError, OptionSpec, Options, Row,
+    },
+    std::net::{TcpStream, ToSocketAddrs},
 };
 
 pub struct Hostile;
@@ -18,7 +21,9 @@ impl BankTransactionImporter for Hostile {
         vec![OptionSpec::select(
             "mode",
             "Mode",
-            &["ok", "loop", "alloc", "panic", "bad-row"],
+            &[
+                "ok", "loop", "alloc", "panic", "bad-row", "connect", "look-up",
+            ],
             "ok",
         )]
     }
@@ -30,7 +35,7 @@ impl BankTransactionImporter for Hostile {
         0
     }
 
-    fn parse(_data: &[u8], options: &Options) -> Result<Vec<Row>, ImportError> {
+    fn parse(data: &[u8], options: &Options) -> Result<Vec<Row>, ImportError> {
         match options.get_or("mode", "ok") {
             "loop" => spin(),
             "alloc" => {
@@ -47,9 +52,22 @@ impl BankTransactionImporter for Hostile {
                 memo: None,
                 external_id: None,
             }]),
+            // The file has the address. Succeeding is what shouldn't happen.
+            "connect" => match TcpStream::connect(address(data)) {
+                Ok(_) => Ok(Vec::new()),
+                Err(e) => Err(ImportError::Unsupported(format!("not connected: {e}"))),
+            },
+            "look-up" => match address(data).to_socket_addrs() {
+                Ok(_) => Ok(Vec::new()),
+                Err(e) => Err(ImportError::Unsupported(format!("not found: {e}"))),
+            },
             _ => Ok(Vec::new()),
         }
     }
+}
+
+fn address(data: &[u8]) -> String {
+    String::from_utf8_lossy(data).into_owned()
 }
 
 fn spin() -> ! {

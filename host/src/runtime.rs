@@ -6,12 +6,17 @@
 //! preopened directories, sockets, environment variables or arguments, and
 //! stdout is discarded. Stderr is captured and logged, so a plugin's panic
 //! message ends up in hedjr.log.
+//!
+//! Notification plugins get one more function, which asks hedjr to make a web
+//! request. The rules for those are in `network.rs`.
 
 use {
     crate::{
-        is_valid_isin, HostError, HostResult, ImportOption, ImportedTradeKind, OptionKind,
-        OptionValue, ParsedTrade, ParsedTransaction, PluginKind, PluginManifest, API_VERSION,
-        MAX_PLUGIN_BYTES,
+        is_valid_isin,
+        network::{self, Access, AllowedServer},
+        HostError, HostResult, ImportOption, ImportedTradeKind, Message, OptionKind, OptionValue,
+        ParsedTrade, ParsedTransaction, PluginKind, PluginManifest, Priority, SettingType,
+        API_VERSION, MAX_PLUGIN_BYTES,
     },
     chrono::NaiveDate,
     log::warn,
@@ -21,12 +26,17 @@ use {
         collections::HashMap,
         str::FromStr,
         sync::{Arc, Mutex, OnceLock, Weak},
+        time::Duration,
     },
     wasmtime::{
-        component::{Component, Linker, ResourceTable},
+        component::{Component, HasData, HasSelf, Linker, Resource, ResourceTable},
         Config, Engine, Store, StoreLimits, StoreLimitsBuilder, Trap,
     },
-    wasmtime_wasi::{p2::pipe::MemoryOutputPipe, WasiCtx, WasiCtxView, WasiView},
+    wasmtime_wasi::{
+        clocks::{WasiClocksCtxView, WasiClocksView},
+        p2::{bindings::clocks::monotonic_clock, pipe::MemoryOutputPipe, DynPollable},
+        WasiCtx, WasiCtxView, WasiView,
+    },
 };
 
 mod bindings {
@@ -45,7 +55,18 @@ mod trade_bindings {
     });
 }
 
+/// The notification world, the only one that imports `http`.
+mod notification_bindings {
+    wasmtime::component::bindgen!({
+        world: "notification-delivery",
+        path: "../sdk/wit",
+    });
+}
+
 use bindings::hedjr::plugin::types as wit;
+use notification_bindings::{
+    exports::hedjr::plugin::notifier as notifier_wit, hedjr::plugin::http as http_wit,
+};
 use trade_bindings::hedjr::plugin::types as trade_wit;
 
 /// How far a plugin instance's memory may grow. A 20 MB statement is copied
@@ -65,12 +86,17 @@ pub const QUICK_FUEL: u64 = 1_000_000_000;
 /// How much of a file `detect` is shown.
 pub const DETECT_HEAD_BYTES: usize = 4096;
 
+/// The longest error of a notification plugin that is kept, in characters.
+const MAX_ERROR_CHARS: usize = 300;
+
 const STDERR_CAPACITY: usize = 64 * 1024;
 
 struct PluginState {
     wasi: WasiCtx,
     table: ResourceTable,
     limits: StoreLimits,
+    /// What a notification plugin may connect to during this call.
+    access: Option<Access>,
 }
 
 impl WasiView for PluginState {
@@ -82,10 +108,107 @@ impl WasiView for PluginState {
     }
 }
 
+impl http_wit::Host for PluginState {
+    fn send(
+        &mut self,
+        request: http_wit::Request,
+    ) -> Result<http_wit::Response, http_wit::HttpError> {
+        let Some(access) = &mut self.access else {
+            return Err(http_wit::HttpError::Refused(
+                "web requests can only be made while sending a message".to_string(),
+            ));
+        };
+        let request = network::Request {
+            method: match request.method {
+                http_wit::Method::Get => reqwest::Method::GET,
+                http_wit::Method::Post => reqwest::Method::POST,
+                http_wit::Method::Put => reqwest::Method::PUT,
+                http_wit::Method::Patch => reqwest::Method::PATCH,
+                http_wit::Method::Delete => reqwest::Method::DELETE,
+            },
+            url: request.url,
+            headers: request.headers,
+            body: request.body,
+        };
+        match access.send(request) {
+            Ok(response) => Ok(http_wit::Response {
+                status: response.status,
+                headers: response.headers,
+                body: response.body,
+            }),
+            Err(network::RequestError::Refused(reason)) => {
+                Err(http_wit::HttpError::Refused(reason))
+            }
+            Err(network::RequestError::Failed(reason)) => Err(http_wit::HttpError::Failed(reason)),
+            Err(network::RequestError::TimedOut) => Err(http_wit::HttpError::TimedOut),
+        }
+    }
+}
+
+/// The clock of a notification plugin. Sleeping doesn't use instructions, so
+/// without this a plugin could sleep past its time limit.
+struct LimitedClock<'a> {
+    clocks: WasiClocksCtxView<'a>,
+    longest_sleep: Duration,
+}
+
+struct LimitedClocks;
+
+impl HasData for LimitedClocks {
+    type Data<'a> = LimitedClock<'a>;
+}
+
+impl LimitedClock<'_> {
+    fn limit(&self, nanoseconds: u64) -> u64 {
+        nanoseconds.min(u64::try_from(self.longest_sleep.as_nanos()).unwrap_or(u64::MAX))
+    }
+}
+
+impl monotonic_clock::Host for LimitedClock<'_> {
+    fn now(&mut self) -> wasmtime::Result<u64> {
+        self.clocks.now()
+    }
+
+    fn resolution(&mut self) -> wasmtime::Result<u64> {
+        self.clocks.resolution()
+    }
+
+    fn subscribe_instant(&mut self, when: u64) -> wasmtime::Result<Resource<DynPollable>> {
+        let duration = when.saturating_sub(self.clocks.now()?);
+        self.subscribe_duration(duration)
+    }
+
+    fn subscribe_duration(&mut self, duration: u64) -> wasmtime::Result<Resource<DynPollable>> {
+        let duration = self.limit(duration);
+        self.clocks.subscribe_duration(duration)
+    }
+}
+
+/// Why a notification plugin couldn't send a message.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NotifyError {
+    /// For the user, without the plugin's secrets.
+    pub message: String,
+    /// Whether the service or the plugin took too long, so that trying it again
+    /// straight away would only wait as long again.
+    pub timed_out: bool,
+}
+
+impl std::fmt::Display for NotifyError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for NotifyError {}
+
 pub struct PluginRuntime {
     engine: Engine,
     linker: Linker<PluginState>,
+    /// The same, and `http`. Only for notification plugins.
+    network_linker: Linker<PluginState>,
     parse_fuel: u64,
+    notify_time: Duration,
     /// Compiled plugins still in use, by file hash. Every install of the same
     /// file shares one, whatever its manifest says.
     compiled: Mutex<HashMap<String, Weak<CompiledPlugin>>>,
@@ -95,6 +218,7 @@ pub struct PluginRuntime {
 enum Pre {
     Transactions(bindings::BankTransactionImportPre<PluginState>),
     Trades(trade_bindings::InvestmentTradeImportPre<PluginState>),
+    Notifications(notification_bindings::NotificationDeliveryPre<PluginState>),
 }
 
 /// The code of a plugin, ready to be instantiated. Static information
@@ -147,6 +271,9 @@ impl PluginRuntime {
         let engine = Engine::new(&config)
             .map_err(|e| HostError::PluginError(format!("could not start plugin runtime: {e}")))?;
 
+        let failed = |e: wasmtime::Error| {
+            HostError::PluginError(format!("could not start plugin runtime: {e}"))
+        };
         let mut linker = Linker::new(&engine);
         // Rust 1.100 and newer compile `std::process::exit` in a plugin into the
         // `exit-with-code` import, which wasmtime keeps behind this switch. Left
@@ -155,14 +282,43 @@ impl PluginRuntime {
         let mut options = wasmtime_wasi::p2::bindings::sync::LinkOptions::default();
         options.cli_exit_with_code(true);
         wasmtime_wasi::p2::add_to_linker_with_options_sync(&mut linker, &options)
-            .map_err(|e| HostError::PluginError(format!("could not start plugin runtime: {e}")))?;
+            .map_err(failed)?;
+
+        let mut network_linker = linker.clone();
+        http_wit::add_to_linker::<_, HasSelf<_>>(&mut network_linker, |state| state)
+            .map_err(failed)?;
+        network_linker.allow_shadowing(true);
+        monotonic_clock::add_to_linker::<_, LimitedClocks>(
+            &mut network_linker,
+            |state: &mut PluginState| LimitedClock {
+                longest_sleep: state
+                    .access
+                    .as_ref()
+                    .map(Access::remaining)
+                    .unwrap_or_default(),
+                clocks: state.clocks(),
+            },
+        )
+        .map_err(failed)?;
+        network_linker.allow_shadowing(false);
 
         Ok(PluginRuntime {
             engine,
             linker,
+            network_linker,
             parse_fuel,
+            notify_time: network::TOTAL_TIME,
             compiled: Mutex::default(),
         })
+    }
+
+    /// This runtime with less time to send a message, so that a test doesn't
+    /// have to wait for all of it.
+    pub fn with_notify_time(self, notify_time: Duration) -> Self {
+        PluginRuntime {
+            notify_time,
+            ..self
+        }
     }
 
     /// The process-wide runtime. Compiled plugins are tied to the engine that
@@ -197,10 +353,14 @@ impl PluginRuntime {
         let code = self.compile_as(&manifest.id, sha256, bytes)?;
         if code.kind != manifest.kind {
             return Err(HostError::InvalidInput(format!(
-                "the manifest of '{}' says it imports {}, but the plugin imports {}",
-                manifest.id, manifest.kind, code.kind
+                "the manifest of '{}' says it {}, but the plugin {}",
+                manifest.id,
+                manifest.kind.does(),
+                code.kind.does()
             )));
         }
+        // Also for a manifest that was made here instead of read.
+        manifest.check_settings()?;
         Ok(LoadedPlugin {
             manifest: manifest.clone(),
             code,
@@ -235,8 +395,8 @@ impl PluginRuntime {
     }
 
     /// Compiles `bytes`, checks that it is a component implementing one of
-    /// the importer worlds with no imports beyond WASI, and reads its static
-    /// information.
+    /// the worlds with no imports beyond WASI, or `http` for a notification
+    /// plugin, and reads an importer's static information.
     fn compile_component(
         &self,
         plugin_id: &str,
@@ -245,21 +405,38 @@ impl PluginRuntime {
     ) -> HostResult<CompiledPlugin> {
         let component = Component::new(&self.engine, bytes)
             .map_err(|e| HostError::PluginError(format!("not a valid plugin component: {e:#}")))?;
-        let instance_pre = self.linker.instantiate_pre(&component).map_err(|e| {
+        let unsupported = |e: wasmtime::Error| {
             HostError::PluginError(format!(
                 "plugin needs host capabilities hedjr does not provide: {e:#}"
             ))
-        })?;
-        let pre = match bindings::BankTransactionImportPre::new(instance_pre.clone()) {
-            Ok(pre) => Pre::Transactions(pre),
-            Err(transactions_error) => {
-                match trade_bindings::InvestmentTradeImportPre::new(instance_pre) {
-                    Ok(pre) => Pre::Trades(pre),
-                    Err(trades_error) => {
-                        return Err(HostError::PluginError(format!(
-                            "plugin implements neither the hedjr:plugin importer nor the trade \
-                         importer interface (api 0.1): {transactions_error:#}; {trades_error:#}"
-                        )))
+        };
+        let with_network = self
+            .network_linker
+            .instantiate_pre(&component)
+            .map_err(unsupported)?;
+        let pre = match notification_bindings::NotificationDeliveryPre::new(with_network) {
+            Ok(pre) => Pre::Notifications(pre),
+            Err(notifications_error) => {
+                // Only this linker is ever used for an importer.
+                let instance_pre = self.linker.instantiate_pre(&component).map_err(|e| {
+                    HostError::PluginError(format!(
+                        "plugin wants to make web requests, which only a notification plugin \
+                         can do: {e:#}"
+                    ))
+                })?;
+                match bindings::BankTransactionImportPre::new(instance_pre.clone()) {
+                    Ok(pre) => Pre::Transactions(pre),
+                    Err(transactions_error) => {
+                        match trade_bindings::InvestmentTradeImportPre::new(instance_pre) {
+                            Ok(pre) => Pre::Trades(pre),
+                            Err(trades_error) => {
+                                return Err(HostError::PluginError(format!(
+                                    "plugin implements none of the hedjr:plugin interfaces \
+                                     (api {API_VERSION}): {transactions_error:#}; \
+                                     {trades_error:#}; {notifications_error:#}"
+                                )))
+                            }
+                        }
                     }
                 }
             }
@@ -289,6 +466,7 @@ impl PluginRuntime {
                         .collect::<Vec<_>>(),
                 ))
             })?,
+            Pre::Notifications(_) => (Vec::new(), Vec::new()),
         };
 
         Ok(CompiledPlugin {
@@ -296,6 +474,7 @@ impl PluginRuntime {
             kind: match pre {
                 Pre::Transactions(_) => PluginKind::Transactions,
                 Pre::Trades(_) => PluginKind::Trades,
+                Pre::Notifications(_) => PluginKind::Notifications,
             },
             extensions: extensions
                 .into_iter()
@@ -325,6 +504,7 @@ impl PluginRuntime {
                     .hedjr_plugin_investment_trade_importer()
                     .call_detect(&mut *store, filename, head)
             }),
+            Pre::Notifications(_) => return 0,
         };
         match score {
             Ok(score) => score.min(100),
@@ -343,8 +523,9 @@ impl PluginRuntime {
     ) -> HostResult<Vec<ParsedTransaction>> {
         let Pre::Transactions(pre) = &plugin.code.pre else {
             return Err(HostError::InvalidInput(format!(
-                "'{}' imports trades, not transactions",
-                plugin.manifest.name
+                "'{}' {}, not transactions",
+                plugin.manifest.name,
+                plugin.code.kind.does()
             )));
         };
         let options: Vec<wit::OptionValue> = options
@@ -380,8 +561,9 @@ impl PluginRuntime {
     ) -> HostResult<Vec<ParsedTrade>> {
         let Pre::Trades(pre) = &plugin.code.pre else {
             return Err(HostError::InvalidInput(format!(
-                "'{}' imports transactions, not trades",
-                plugin.manifest.name
+                "'{}' {}, not trades",
+                plugin.manifest.name,
+                plugin.code.kind.does()
             )));
         };
         let options: Vec<trade_wit::OptionValue> = options
@@ -411,6 +593,100 @@ impl PluginRuntime {
         }
     }
 
+    /// Sends one message with a notification plugin. `values` has what the user
+    /// filled in, by the setting's key; an empty value gets the default. What
+    /// the plugin can connect to follows from those and its manifest, but
+    /// whether the user agreed to that has to be checked before.
+    ///
+    /// This blocks, for up to 30 seconds.
+    pub fn notify(
+        &self,
+        plugin: &LoadedPlugin,
+        message: &Message,
+        values: &HashMap<String, String>,
+    ) -> Result<(), NotifyError> {
+        let id = &plugin.manifest.id;
+        let refuse = |message: String| NotifyError {
+            message,
+            timed_out: false,
+        };
+        let Pre::Notifications(pre) = &plugin.code.pre else {
+            return Err(refuse(format!(
+                "'{}' {}, so it can't send notifications",
+                plugin.manifest.name,
+                plugin.code.kind.does()
+            )));
+        };
+
+        let mut servers = Vec::new();
+        let mut secrets = Vec::new();
+        let mut settings = Vec::new();
+        for setting in &plugin.manifest.settings {
+            let entered = values
+                .get(&setting.key)
+                .filter(|value| setting.is_editable() && !value.trim().is_empty());
+            let Some(value) = entered.or(setting.default.as_ref()) else {
+                continue;
+            };
+            match setting.kind {
+                SettingType::Text => {}
+                SettingType::Secret => secrets.push(value.clone()),
+                SettingType::Server => {
+                    let label = setting.label.as_deref().unwrap_or(&setting.key);
+                    let url = crate::check_user_server(label, value)
+                        .map_err(|e| refuse(e.to_string()))?;
+                    servers.push(AllowedServer {
+                        url,
+                        from_manifest: entered.is_none(),
+                    });
+                }
+            }
+            settings.push(notifier_wit::SettingValue {
+                key: setting.key.clone(),
+                value: value.clone(),
+            });
+        }
+        // A secret that contains another one is replaced first.
+        secrets.sort_by_key(|secret| std::cmp::Reverse(secret.len()));
+
+        let message = notifier_wit::Message {
+            title: message.title.clone(),
+            text: message.text.clone(),
+            label: message.label.clone(),
+            emoji: message.emoji.clone(),
+            priority: match message.priority {
+                Priority::Low => notifier_wit::Priority::Low,
+                Priority::Normal => notifier_wit::Priority::Normal,
+                Priority::High => notifier_wit::Priority::High,
+            },
+        };
+        let fuel = self.parse_fuel.min(QUICK_FUEL);
+        let (result, access) = self.call_with(
+            id,
+            fuel,
+            Some(Access::new(servers, self.notify_time)),
+            &secrets,
+            |store| {
+                let instance = pre.instantiate(&mut *store)?;
+                instance
+                    .hedjr_plugin_notifier()
+                    .call_send(&mut *store, &message, &settings)
+            },
+        );
+        let reason = match result {
+            Ok(Ok(())) => return Ok(()),
+            Ok(Err(reason)) if reason.trim().is_empty() => {
+                "the plugin failed without a reason".to_string()
+            }
+            Ok(Err(reason)) => reason,
+            Err(e) => e.to_string(),
+        };
+        Err(NotifyError {
+            message: error_text(&reason, &secrets),
+            timed_out: access.is_some_and(|access| access.timed_out()),
+        })
+    }
+
     /// Runs `f` against a fresh store, which it instantiates the plugin in.
     fn call<R>(
         &self,
@@ -418,6 +694,19 @@ impl PluginRuntime {
         fuel: u64,
         f: impl FnOnce(&mut Store<PluginState>) -> wasmtime::Result<R>,
     ) -> HostResult<R> {
+        self.call_with(plugin_id, fuel, None, &[], f).0
+    }
+
+    /// As [`Self::call`], with access to the network, which is given back
+    /// afterwards. None of the `secrets` are logged.
+    fn call_with<R>(
+        &self,
+        plugin_id: &str,
+        fuel: u64,
+        access: Option<Access>,
+        secrets: &[String],
+        f: impl FnOnce(&mut Store<PluginState>) -> wasmtime::Result<R>,
+    ) -> (HostResult<R>, Option<Access>) {
         let stderr = MemoryOutputPipe::new(STDERR_CAPACITY);
         let wasi = WasiCtx::builder().stderr(stderr.clone()).build();
         let limits = StoreLimitsBuilder::new()
@@ -430,26 +719,47 @@ impl PluginRuntime {
                 wasi,
                 table: ResourceTable::new(),
                 limits,
+                access,
             },
         );
         store.limiter(|state| &mut state.limits);
-        store
-            .set_fuel(fuel)
-            .map_err(|e| HostError::PluginError(format!("could not run plugin: {e}")))?;
-
-        let result = f(&mut store);
+        let result = store.set_fuel(fuel).and_then(|()| f(&mut store));
 
         let output = stderr.contents();
         if !output.is_empty() {
             warn!(
                 "Plugin '{}' wrote to stderr: {}",
                 plugin_id,
-                String::from_utf8_lossy(&output).trim_end()
+                redact(String::from_utf8_lossy(&output).trim_end(), secrets)
             );
         }
 
-        result.map_err(|e| describe_failure(plugin_id, e))
+        let result = result.map_err(|e| describe_failure(plugin_id, e));
+        (result, store.into_data().access)
     }
+}
+
+fn redact(text: &str, secrets: &[String]) -> String {
+    secrets
+        .iter()
+        .map(|secret| secret.trim())
+        .filter(|secret| !secret.is_empty())
+        .fold(text.to_string(), |text, secret| text.replace(secret, "***"))
+}
+
+/// A plugin's error as it's shown and stored: one line, without secrets.
+/// They're replaced before it's cut off, so no part of one is left.
+fn error_text(text: &str, secrets: &[String]) -> String {
+    let text: String = redact(text, secrets)
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    let text = text.trim();
+    if text.chars().count() <= MAX_ERROR_CHARS {
+        return text.to_string();
+    }
+    let start: String = text.chars().take(MAX_ERROR_CHARS - 1).collect();
+    format!("{start}…")
 }
 
 fn check_size(bytes: &[u8]) -> HostResult<()> {

@@ -6,7 +6,10 @@
 //! validated.
 
 use {
-    crate::{validate_plugin_id, HostError, HostResult, PluginKind, API_VERSION},
+    crate::{
+        settings::{self, Setting},
+        validate_plugin_id, HostError, HostResult, PluginKind, API_VERSION,
+    },
     serde::{Deserialize, Serialize},
     serde_json::Value,
     std::cmp::Ordering,
@@ -23,6 +26,9 @@ pub const MANIFEST_SCHEMA: u32 = 1;
 
 const AUTHOR_FIELDS: [&str; 6] = ["id", "name", "version", "description", "author", "license"];
 
+/// Fields of the author's file that only some plugins have.
+const OPTIONAL_FIELDS: [&str; 1] = ["settings"];
+
 /// The `hedjr-plugin.json` an author writes: the only source of these details.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -33,6 +39,9 @@ pub struct AuthorManifest {
     pub description: String,
     pub author: String,
     pub license: String,
+    /// Only for a notification plugin.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub settings: Vec<Setting>,
 }
 
 impl AuthorManifest {
@@ -40,14 +49,14 @@ impl AuthorManifest {
     /// copied into the repository, is noticed.
     pub fn parse(text: &str) -> HostResult<Self> {
         let value = parse_object(text)?;
-        if let Some(unknown) = value.as_object().and_then(|fields| {
-            fields
-                .keys()
-                .find(|key| !AUTHOR_FIELDS.contains(&key.as_str()))
-        }) {
+        let known = [&AUTHOR_FIELDS[..], &OPTIONAL_FIELDS[..]].concat();
+        if let Some(unknown) = value
+            .as_object()
+            .and_then(|fields| fields.keys().find(|key| !known.contains(&key.as_str())))
+        {
             return Err(invalid(format!(
                 "it has an unknown field '{unknown}'; the fields are {}",
-                AUTHOR_FIELDS.join(", ")
+                known.join(", ")
             )));
         }
         check_present(&value, &AUTHOR_FIELDS)?;
@@ -68,7 +77,8 @@ impl AuthorManifest {
         ] {
             check_not_blank(field, value)?;
         }
-        validate_version(&self.version)
+        validate_version(&self.version)?;
+        settings::validate(&self.settings).map_err(invalid)
     }
 
     /// The manifest to publish for a build of this plugin.
@@ -81,6 +91,7 @@ impl AuthorManifest {
             description: self.description.clone(),
             author: self.author.clone(),
             license: self.license.clone(),
+            settings: self.settings.clone(),
             api: API_VERSION.to_string(),
             kind,
             sha256: sha256.to_string(),
@@ -99,6 +110,10 @@ pub struct PluginManifest {
     pub description: String,
     pub author: String,
     pub license: String,
+    /// Only for a notification plugin, so an importer's manifest is the same as
+    /// before these existed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub settings: Vec<Setting>,
     /// The plugin api the version implements.
     pub api: String,
     pub kind: PluginKind,
@@ -107,7 +122,8 @@ pub struct PluginManifest {
 }
 
 impl PluginManifest {
-    /// Unknown fields are ignored, so fields can be added later.
+    /// Unknown fields are ignored, so fields can be added later. Not in
+    /// `settings`: a user has to see everything a plugin asks for.
     pub fn parse(text: &str) -> HostResult<Self> {
         let value = parse_object(text)?;
         match value.get("schema") {
@@ -130,6 +146,7 @@ impl PluginManifest {
         let manifest: PluginManifest =
             serde_json::from_str(text).map_err(|e| invalid(e.to_string()))?;
         manifest.author_details().validate()?;
+        manifest.check_settings()?;
         if parse_api(&manifest.api).is_none() {
             return Err(invalid(format!(
                 "'{}' is not a valid api; it has to be two numbers, such as 0.1",
@@ -149,6 +166,11 @@ impl PluginManifest {
         Ok(manifest)
     }
 
+    /// Whether a plugin of this kind can have these settings.
+    pub fn check_settings(&self) -> HostResult<()> {
+        settings::check_fit(self.kind, &self.settings).map_err(invalid)
+    }
+
     fn author_details(&self) -> AuthorManifest {
         AuthorManifest {
             id: self.id.clone(),
@@ -157,6 +179,7 @@ impl PluginManifest {
             description: self.description.clone(),
             author: self.author.clone(),
             license: self.license.clone(),
+            settings: self.settings.clone(),
         }
     }
 
@@ -310,7 +333,7 @@ fn compare_pre_releases(a: &str, b: &str) -> Ordering {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use {super::*, serde_json::json};
 
     const AUTHOR: &str = r#"{
   "id": "my-bank",
@@ -361,6 +384,185 @@ mod tests {
         assert_eq!(parsed.to_json(), text);
         assert!(text.starts_with("{\n  \"schema\": 1,"), "{text}");
         assert!(text.contains("\"kind\": \"transactions\""), "{text}");
+    }
+
+    /// `AUTHOR` with these settings.
+    fn author_with(settings: Value) -> String {
+        with(
+            &AuthorManifest::parse(AUTHOR).unwrap(),
+            "settings",
+            Some(settings),
+        )
+    }
+
+    fn notifier(settings: Value) -> HostResult<PluginManifest> {
+        let author = AuthorManifest::parse(&author_with(settings))?;
+        let published = author.publish(PluginKind::Notifications, &hash());
+        PluginManifest::parse(&published.to_json())
+    }
+
+    fn ntfy() -> Value {
+        json!([
+            {"key": "server", "label": "Server", "type": "server", "default": "https://ntfy.sh"},
+            {"key": "topic", "label": "Topic", "type": "text", "required": true, "help": "Secret"},
+            {"key": "token", "label": "Access token", "type": "secret"},
+        ])
+    }
+
+    #[test]
+    fn settings_are_published_as_the_author_wrote_them() {
+        let manifest = notifier(ntfy()).unwrap();
+        assert_eq!(serde_json::to_value(&manifest.settings).unwrap(), ntfy());
+        assert!(manifest.settings[1].required && !manifest.settings[2].required);
+    }
+
+    #[test]
+    fn an_importers_manifest_has_no_settings_field() {
+        assert!(!published().to_json().contains("settings"));
+        assert!(
+            !serde_json::to_string(&AuthorManifest::parse(AUTHOR).unwrap())
+                .unwrap()
+                .contains("settings")
+        );
+    }
+
+    fn server(change: Value) -> Value {
+        let mut setting = json!({"key": "server", "label": "Server", "type": "server"});
+        for (field, value) in change.as_object().unwrap() {
+            setting[field] = value.clone();
+        }
+        setting
+    }
+
+    #[test]
+    fn allowed_servers() {
+        let fixed = |key: &str| {
+            json!({"key": key, "type": "server", "default": "https://api.example.com",
+                   "editable": false})
+        };
+        for settings in [
+            json!([server(json!({}))]),
+            json!([server(json!({"required": true}))]),
+            json!([server(
+                json!({"default": "https://ntfy.sh/path", "editable": true})
+            )]),
+            json!([fixed("a")]),
+            json!([fixed("a"), fixed("b")]),
+            json!([fixed("a"), server(json!({}))]),
+        ] {
+            notifier(settings.clone()).unwrap_or_else(|e| panic!("{settings}: {e}"));
+        }
+    }
+
+    /// Both forms of the manifest refuse the same settings, with the same reason.
+    fn settings_error(settings: Value) -> String {
+        // Without the position in the file, which differs.
+        let reason = |error: String| error.split(" at line").next().unwrap().to_string();
+        let author = reason(author_error(&author_with(settings.clone())));
+        let manifest = notifier(ntfy()).unwrap();
+        let published = published_error(&with(&manifest, "settings", Some(settings)));
+        assert_eq!(author, reason(published));
+        author
+    }
+
+    #[test]
+    fn a_default_server_has_to_be_public_and_secure() {
+        for default in [
+            "http://ntfy.sh",
+            "https://ntfy.sh:8443",
+            "https://*.example.com",
+            "https://localhost",
+            "https://nas.local",
+            "https://intranet",
+            "https://example.com.",
+            "https://10.0.0.1",
+            "https://0x0a.1",
+            "https://[::1]",
+            "https://me:secret@example.com",
+            "https://example.com?a=b",
+            "https://example.com/#a",
+            "https:/\\example.com",
+            "ntfy.sh",
+            "ftp://ntfy.sh",
+            "",
+        ] {
+            let error = settings_error(json!([server(json!({"default": default}))]));
+            assert!(
+                error.contains("'server'") && error.contains(&format!("'{default}'")),
+                "{error}"
+            );
+        }
+    }
+
+    #[test]
+    fn invalid_settings_are_refused_by_name() {
+        let text = |key: &str| json!({"key": key, "label": "A", "type": "text"});
+        for (settings, expected) in [
+            (
+                json!([server(json!({"editable": false}))]),
+                "'server' can't be changed by users, so it needs a default",
+            ),
+            (
+                json!([server(json!({})), server(json!({"key": "other"}))]),
+                "only one server can be editable, but 'server' and 'other' are",
+            ),
+            (
+                json!([{"key": "a", "label": "A", "type": "text", "editable": false}]),
+                "'a' has 'editable'",
+            ),
+            (
+                json!([{"key": "a", "label": "A", "type": "secret", "editable": true}]),
+                "'a' has 'editable'",
+            ),
+            (json!([{"key": "a", "type": "text"}]), "'a' needs a label"),
+            (
+                json!([server(json!({"label": " "}))]),
+                "'server' needs a label",
+            ),
+            (json!([text("a"), text("a")]), "'a' is there twice"),
+            (
+                json!([{"key": "a", "label": "A", "type": "secret", "default": "x"}]),
+                "'a' is a secret, so it can't have a default",
+            ),
+            (
+                Value::Array((0..21).map(|i| text(&i.to_string())).collect()),
+                "21 settings, but at most 20",
+            ),
+            (
+                json!([{"key": "a", "label": "A", "type": "number"}]),
+                "`number`",
+            ),
+            (
+                json!([{"key": "a", "label": "A", "type": "text", "secret": true}]),
+                "`secret`",
+            ),
+            (
+                json!([{"key": " ", "label": "A", "type": "text"}]),
+                "blank key",
+            ),
+            (json!([{"label": "A", "type": "text"}]), "`key`"),
+        ] {
+            let error = settings_error(settings);
+            assert!(error.contains(expected), "{expected}: {error}");
+        }
+        let twenty = (1..20).map(|i| text(&i.to_string()));
+        notifier(twenty.chain([server(json!({}))]).collect()).unwrap();
+    }
+
+    #[test]
+    fn settings_have_to_fit_the_kind() {
+        let error = notifier(json!([])).unwrap_err().to_string();
+        assert!(error.contains("couldn't send anything"), "{error}");
+        let error = notifier(json!([{"key": "a", "label": "A", "type": "text"}]))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("couldn't send anything"), "{error}");
+
+        let error = published_error(&with(&published(), "settings", Some(ntfy())));
+        assert!(
+            error.contains("'settings'") && error.contains("imports transactions"),
+            "{error}"
+        );
     }
 
     #[test]

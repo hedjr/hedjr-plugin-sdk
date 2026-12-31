@@ -145,12 +145,12 @@ fn edit(project: &Path, file: &str, change: impl FnOnce(&str) -> String) {
 }
 
 #[test]
-fn both_kinds_pass_their_own_tests_and_validate() {
+fn every_kind_passes_its_own_tests_and_validates() {
     if missing("wasm32-wasip2") {
         return;
     }
     let _one = BUILDS.lock().unwrap_or_else(|e| e.into_inner());
-    for kind in ["transactions", "trades"] {
+    for kind in ["transactions", "trades", "notifications"] {
         let id = format!("kind-{kind}");
         let project = init(&id, &[&format!("--kind={kind}")]);
         let tests = succeeds("cargo", &["test"], &project);

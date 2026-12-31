@@ -1,14 +1,15 @@
 # hedjr-plugin-sdk
 
 Everything needed to write, check and run plugins for hedjr, a budgeting app.
-Plugins are WebAssembly components that read bank and broker statements.
+Plugins are WebAssembly components that read bank and broker statements, or send
+hedjr's notifications to another service.
 
 | Folder | Crate | What it is |
 |---|---|---|
 | [`sdk/`](sdk) | `hedjr-plugin-sdk` | What plugins are built with, and the plugin contract in [`sdk/wit/`](sdk/wit) |
 | [`host/`](host) | `hedjr-plugin-host` | Loads, checks, runs and downloads plugins. hedjr uses this same code |
 | [`cli/`](cli) | `hedjr-plugin` | A command line tool that checks plugins the way hedjr does |
-| [`tests/`](tests) | | A plugin that misbehaves on purpose, for testing the sandbox |
+| [`tests/`](tests) | | Plugins that misbehave on purpose, for testing the sandbox |
 
 **To write a plugin**, get the tool below, run `hedjr-plugin init`, and follow
 [Writing a plugin](https://hedjr.com/docs/writing-plugins.html).
@@ -48,11 +49,17 @@ On other systems, build it from this repository with
 cargo test --workspace
 ```
 
-The sandbox tests run a compiled copy of `tests/test-hostile`, a plugin that
-misbehaves on purpose. The copy is committed in
-`host/tests/fixtures/test-hostile/`. After changing the plugin or the contract,
-rebuild it with `just fixtures`. That needs `rustup target add wasm32-wasip2`.
-hedjr's own tests use a copy of the same plugin.
+The sandbox tests run compiled copies of three plugins that misbehave on purpose:
+
+- `tests/test-hostile`, an importer that breaks the limits of the sandbox.
+- `tests/test-notifier`, a notification plugin that tries to get around the rules
+  for web requests.
+- `tests/test-http-importer`, an importer that wants to make web requests, which
+  hedjr has to refuse to load.
+
+The copies are committed in `host/tests/fixtures/`. After changing one of the
+plugins or the contract, rebuild them with `just fixtures`. That needs
+`rustup target add wasm32-wasip2`. hedjr's own tests use copies of the first two.
 
 The tests of generated projects also need that target and
 [just](https://just.systems), and are skipped without them.
@@ -66,6 +73,19 @@ The contract is the `*.wit` files in `sdk/wit/`, the only copy: the SDK and
 `host/src/runtime.rs` both generate their bindings from it. `API_VERSION` in
 `sdk/src/lib.rs` is its version, which the host uses too, and has to match the WIT
 package version. Any change that isn't purely additive needs a new version of both.
+
+### Network access
+
+A plugin has no network access of its own. A notification plugin can ask hedjr to
+make a web request, and `host/src/network.rs` decides which ones are allowed. That
+file is all there is to it, so read it before changing anything about requests:
+
+- Requests only go to the plugin's `server` settings, which users see before they
+  install or turn on the plugin.
+- A server from the manifest has to be public and use HTTPS. One that a user
+  entered can be on their own network. Link-local addresses are always refused.
+- hedjr doesn't follow redirects or use a proxy, and limits the size, time and
+  number of requests.
 
 The documentation for plugin authors is on
 [the website](https://hedjr.com/docs/writing-plugins.html), so a change to the

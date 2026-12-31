@@ -1,0 +1,25 @@
+package hedjr:plugin@0.1.0;
+
+/// Sends hedjr's notifications to a service outside the app. hedjr decides
+/// when there is one and what it says.
+interface notifier {
+    enum priority { low, normal, high }
+
+    record message {
+        /// Starts with the name of the space in brackets.
+        title: string,
+        text: string,
+        /// The type, such as "Budget".
+        label: string,
+        /// One emoji, as a character.
+        emoji: string,
+        priority: priority,
+    }
+
+    /// A setting from the plugin's manifest. Those that the user left empty
+    /// have their default, and are left out if there is none.
+    record setting-value { key: string, value: string }
+
+    /// Called once per message. The error is shown to the user.
+    send: func(message: message, settings: list<setting-value>) -> result<_, string>;
+}

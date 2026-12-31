@@ -17,8 +17,8 @@ use {
     anyhow::{Context, Result},
     clap::{Parser, Subcommand, ValueEnum},
     hedjr_plugin_host::{
-        IndexClient, IndexConfig, LoadedPlugin, OptionKind, PluginRuntime, PluginUrl, API_VERSION,
-        MANIFEST_FILE,
+        permissions, IndexClient, IndexConfig, LoadedPlugin, OptionKind, PluginKind,
+        PluginManifest, PluginRuntime, PluginUrl, API_VERSION, MANIFEST_FILE,
     },
     package::{check_expected_version, load_build, read_author_manifest, refuse_core_id, Build},
     std::{path::PathBuf, sync::OnceLock},
@@ -131,6 +131,9 @@ fn print_plugin(plugin: &LoadedPlugin) {
     ] {
         println!("{label:<12} {}", printable(value));
     }
+    if manifest.kind == PluginKind::Notifications {
+        return print_access(manifest);
+    }
     println!(
         "{:<12} {}",
         "files",
@@ -166,6 +169,41 @@ fn print_plugin(plugin: &LoadedPlugin) {
     }
 }
 
+/// What a notification plugin connects to and asks for, as users see it before
+/// they install it.
+fn print_access(manifest: &PluginManifest) {
+    for server in permissions(manifest).servers {
+        let text = match (server.host, server.editable) {
+            (Some(host), false) => host,
+            (Some(host), true) => format!("{host}, or a server the user enters"),
+            (None, _) => "a server the user enters".to_string(),
+        };
+        println!("{:<12} {}", "connects to", printable(&text));
+    }
+    for setting in &manifest.settings {
+        let mut details = setting.kind.to_string();
+        if setting.is_fixed_server() {
+            details.push_str(", fixed");
+        }
+        if setting.required {
+            details.push_str(", required");
+        }
+        if let Some(default) = &setting.default {
+            details.push_str(&format!(", default {default:?}"));
+        }
+        let label = setting
+            .label
+            .as_ref()
+            .map(|label| format!(": {label}"))
+            .unwrap_or_default();
+        println!(
+            "{:<12} {}",
+            "setting",
+            printable(&format!("{} ({details}){label}", setting.key))
+        );
+    }
+}
+
 async fn check_url(url: PluginUrl, expect_version: Option<String>, json: bool) -> Result<()> {
     // Only plugins' own releases are read, never the community index.
     let client = IndexClient::new(IndexConfig {
@@ -189,9 +227,7 @@ async fn check_url(url: PluginUrl, expect_version: Option<String>, json: bool) -
     licence::check_listable(&manifest.license)?;
 
     if json {
-        println!(
-            "{}",
-            serde_json::json!({
+        let mut details = serde_json::json!({
                 "url": url,
                 "version": manifest.version,
                 "sha256": manifest.sha256,
@@ -201,8 +237,11 @@ async fn check_url(url: PluginUrl, expect_version: Option<String>, json: bool) -
                 "description": manifest.description,
                 "kind": manifest.kind,
                 "license": manifest.license,
-            })
-        );
+        });
+        if manifest.kind == PluginKind::Notifications {
+            details["settings"] = serde_json::to_value(&manifest.settings)?;
+        }
+        println!("{details}");
     } else {
         print_plugin(&plugin);
         println!(

@@ -1,6 +1,6 @@
 # hedjr-plugin-sdk
 
-Rust SDK and WIT contract for writing hedjr importer plugins. hedjr itself is
+Rust SDK and WIT contract for writing hedjr plugins. hedjr itself is
 closed source, but plugins are separate WebAssembly components built against
 the public contract shipped in this crate, so anyone can write one without
 access to the hedjr source.
@@ -26,7 +26,7 @@ new SDK release.
 ## Writing a plugin
 
 The quickest start is `hedjr-plugin init`, which creates a project with a working
-importer, tests and a release workflow. See
+example, tests and a release workflow. See
 [Writing a plugin](https://hedjr.com/docs/writing-plugins.html) for the whole way
 from there to a published plugin.
 
@@ -42,10 +42,11 @@ publish = false
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-hedjr-plugin-sdk = "0.3"
+hedjr-plugin-sdk = "0.4"
 ```
 
-and implements one of the two importer traits:
+and implements [`BankTransactionImporter`], [`InvestmentTradeImporter`] or
+[`Notifier`]. An importer looks like this:
 
 ```rust
 use hedjr_plugin_sdk::{BankTransactionImporter, ImportError, Options, Row};
@@ -61,6 +62,36 @@ impl BankTransactionImporter for MyBank {
 hedjr_plugin_sdk::export_bank_transaction_importer!(MyBank);
 ```
 
+A notification plugin gets a finished message, its own settings, and a web client:
+
+```rust
+use hedjr_plugin_sdk::{HttpClient, Message, Notifier, Request, Settings};
+
+pub struct MyService;
+
+impl Notifier for MyService {
+    fn send(message: &Message, settings: &Settings, http: &dyn HttpClient) -> Result<(), String> {
+        let token = settings.get("token").ok_or("Enter a token first.")?;
+        let response = http.send(
+            Request::post("https://api.example.com/send")
+                .header("Authorization", format!("Bearer {token}"))
+                .body(format!("{}\n{}", message.title, message.text)),
+        )?;
+        if response.is_success() {
+            Ok(())
+        } else {
+            Err(format!("The service refused the message with status {}.", response.status))
+        }
+    }
+}
+
+hedjr_plugin_sdk::export_notifier!(MyService);
+```
+
+It can only connect to the settings of the type `server` in its
+`hedjr-plugin.json`. A test can pass a [`TestClient`] with chosen answers instead of
+the real web client.
+
 A plugin's id, name, version, description, author and licence aren't in the code.
 They are in `hedjr-plugin.json`, beside `Cargo.toml`:
 
@@ -73,6 +104,15 @@ They are in `hedjr-plugin.json`, beside `Cargo.toml`:
   "author": "Alex Example",
   "license": "MIT OR Apache-2.0"
 }
+```
+
+A notification plugin also has its `settings` there:
+
+```json
+"settings": [
+  { "key": "server", "type": "server", "default": "https://api.example.com", "editable": false },
+  { "key": "token", "label": "Access token", "type": "secret", "required": true }
+]
 ```
 
 Build with `cargo build --release --target wasm32-wasip2`. The generated

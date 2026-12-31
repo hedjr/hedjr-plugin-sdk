@@ -1,0 +1,14 @@
+[
+  {
+    "key": "server",
+    "label": "Server",
+    "type": "server",
+    "required": true,
+    "help": "The address messages are posted to."
+  },
+  {
+    "key": "token",
+    "label": "Access token",
+    "type": "secret"
+  }
+]

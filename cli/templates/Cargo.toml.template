@@ -10,7 +10,7 @@ publish = false
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-hedjr-plugin-sdk = "0.3"
+hedjr-plugin-sdk = "0.4"
 
 [profile.release]
 opt-level = "s"

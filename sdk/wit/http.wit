@@ -1,0 +1,30 @@
+package hedjr:plugin@0.1.0;
+
+/// Web requests, made by hedjr and only to addresses the user agreed to: the
+/// plugin's settings of the type `server`. Redirects aren't followed.
+interface http {
+    enum method { get, post, put, patch, delete }
+
+    record request {
+        method: method,
+        url: string,
+        headers: list<tuple<string, string>>,
+        body: list<u8>,
+    }
+
+    record response {
+        status: u16,
+        headers: list<tuple<string, string>>,
+        body: list<u8>,
+    }
+
+    variant http-error {
+        /// The address isn't one the user agreed to, or a limit was reached.
+        refused(string),
+        /// No connection, no valid certificate, or an answer that is too long.
+        failed(string),
+        timed-out,
+    }
+
+    send: func(request: request) -> result<response, http-error>;
+}

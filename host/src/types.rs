@@ -31,7 +31,7 @@ pub struct OptionValue {
     pub value: String,
 }
 
-/// Which importer world a plugin implements.
+/// Which world a plugin implements.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum PluginKind {
@@ -39,6 +39,19 @@ pub enum PluginKind {
     Transactions,
     /// Broker statements into investment trades.
     Trades,
+    /// hedjr's notifications to a service outside the app.
+    Notifications,
+}
+
+impl PluginKind {
+    /// What a plugin of this kind does, to follow "the plugin".
+    pub fn does(self) -> &'static str {
+        match self {
+            PluginKind::Transactions => "imports transactions",
+            PluginKind::Trades => "imports trades",
+            PluginKind::Notifications => "sends notifications",
+        }
+    }
 }
 
 impl std::fmt::Display for PluginKind {
@@ -46,8 +59,31 @@ impl std::fmt::Display for PluginKind {
         f.write_str(match self {
             PluginKind::Transactions => "transactions",
             PluginKind::Trades => "trades",
+            PluginKind::Notifications => "notifications",
         })
     }
+}
+
+/// How urgent a message is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Priority {
+    Low,
+    Normal,
+    High,
+}
+
+/// One finished message for a notification plugin. It's all a plugin gets,
+/// besides its own settings.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Message {
+    /// Starts with the name of the space in brackets.
+    pub title: String,
+    pub text: String,
+    /// The type, such as "Budget".
+    pub label: String,
+    /// One emoji, as a character.
+    pub emoji: String,
+    pub priority: Priority,
 }
 
 /// One statement row as read by an importer plugin, before it is matched to a

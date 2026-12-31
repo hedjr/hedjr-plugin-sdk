@@ -8,7 +8,7 @@ use {
     anyhow::{anyhow, bail, Context, Result},
     hedjr_plugin_host::{
         manifest::validate_version, url::Platform, validate_plugin_id, AuthorManifest, PluginKind,
-        PluginUrl, MANIFEST_FILE,
+        PluginUrl, Setting, MANIFEST_FILE,
     },
     std::{
         fs,
@@ -18,6 +18,12 @@ use {
         time::{SystemTime, UNIX_EPOCH},
     },
 };
+
+macro_rules! template {
+    ($path:literal) => {
+        include_str!(concat!("../templates/", $path))
+    };
+}
 
 const SUGGESTED_LICENCE: &str = "MIT OR Apache-2.0";
 const FIRST_VERSION: &str = "0.1.0";
@@ -30,10 +36,10 @@ pub struct InitArgs {
     /// The name users see.
     #[arg(long)]
     name: Option<String>,
-    /// What the plugin imports: transactions or trades.
+    /// What the plugin is for: transactions, trades or notifications.
     #[arg(long)]
     kind: Option<String>,
-    /// One line on what the plugin reads.
+    /// One line on what the plugin does.
     #[arg(long)]
     description: Option<String>,
     #[arg(long)]
@@ -162,8 +168,19 @@ fn parse_kind(text: &str) -> Result<PluginKind> {
     match text.trim().to_ascii_lowercase().as_str() {
         "1" | "transactions" => Ok(PluginKind::Transactions),
         "2" | "trades" => Ok(PluginKind::Trades),
-        _ => bail!("'{text}' is not a kind of plugin; choose 1 (transactions) or 2 (trades)"),
+        "3" | "notifications" => Ok(PluginKind::Notifications),
+        _ => bail!(
+            "'{text}' is not a kind of plugin; choose 1 (transactions), 2 (trades) or \
+             3 (notifications)"
+        ),
     }
+}
+
+/// The settings the notification template uses. The author replaces them with
+/// what their service needs.
+fn example_settings() -> Vec<Setting> {
+    serde_json::from_str(template!("notifications/settings.json"))
+        .expect("the example settings are valid")
 }
 
 fn parse_url(text: &str) -> Result<Option<PluginUrl>> {
@@ -265,6 +282,7 @@ fn plan(args: InitArgs, around: &Surroundings, asker: Option<&mut Asker>) -> Res
                     writeln!(asker.output, "What kind of plugin is this?")?;
                     writeln!(asker.output, "  1) Bank transaction importer")?;
                     writeln!(asker.output, "  2) Investment trade importer")?;
+                    writeln!(asker.output, "  3) Notifications")?;
                     asker.ask(">", None, parse_kind)?
                 }
             };
@@ -350,6 +368,10 @@ fn plan(args: InitArgs, around: &Surroundings, asker: Option<&mut Asker>) -> Res
         description,
         author,
         license,
+        settings: match kind {
+            PluginKind::Notifications => example_settings(),
+            PluginKind::Transactions | PluginKind::Trades => Vec::new(),
+        },
     };
     validate_version(&details.version)?;
     details.validate()?;
@@ -397,12 +419,6 @@ fn fill(template: &str, values: &[(&str, &str)]) -> String {
     }
     result.push_str(rest);
     result
-}
-
-macro_rules! template {
-    ($path:literal) => {
-        include_str!(concat!("../templates/", $path))
-    };
 }
 
 /// The licence texts the project can include itself, by file name.
@@ -455,9 +471,28 @@ fn files(project: &Project) -> Vec<(&'static str, String)> {
         Some(Ci::GitLab) => template!("README-gitlab.md"),
         None => "",
     };
-    let import_place = match kind {
-        PluginKind::Transactions => "in the import dialog of a bank account",
-        PluginKind::Trades => "with the Import button of an investment account",
+    // How the project's README describes this kind.
+    let (use_it, part, test_name) = match kind {
+        PluginKind::Transactions => (
+            "After that you can choose it in the import dialog of a bank account.",
+            "importer",
+            "statement",
+        ),
+        PluginKind::Trades => (
+            "After that you can choose it with the Import button of an investment account.",
+            "importer",
+            "statement",
+        ),
+        PluginKind::Notifications => (
+            "Then turn it on and fill in its settings under **Settings → Notifications**.",
+            "notifier",
+            "message",
+        ),
+    };
+    // Where to go in hedjr after `just dev`.
+    let try_it = match kind {
+        PluginKind::Notifications => template!("README-try-notifications.md"),
+        PluginKind::Transactions | PluginKind::Trades => "",
     };
 
     let values = [
@@ -469,7 +504,10 @@ fn files(project: &Project) -> Vec<(&'static str, String)> {
         ("description", description.as_str()),
         ("licence", licence.as_str()),
         ("cli_version", cli_version),
-        ("import_place", import_place),
+        ("use_it", use_it),
+        ("part", part),
+        ("test_name", test_name),
+        ("try_it", try_it.trim_end()),
         ("host_note", host_note.trim_end()),
     ];
     let publish_recipe = fill(publish_recipe, &values);
@@ -479,12 +517,16 @@ fn files(project: &Project) -> Vec<(&'static str, String)> {
     with_parts.push(("publish_steps", publish_steps.trim_end()));
 
     let manifest = serde_json::to_string_pretty(details).expect("the details are valid JSON");
-    let (importer, test) = match kind {
+    let (code, test) = match kind {
         PluginKind::Transactions => (
             template!("transactions/lib.rs"),
             template!("transactions/statement.rs"),
         ),
         PluginKind::Trades => (template!("trades/lib.rs"), template!("trades/statement.rs")),
+        PluginKind::Notifications => (
+            template!("notifications/lib.rs"),
+            template!("notifications/message.rs"),
+        ),
     };
 
     let mut files = vec![
@@ -493,8 +535,14 @@ fn files(project: &Project) -> Vec<(&'static str, String)> {
             "Cargo.toml",
             fill(template!("Cargo.toml.template"), &values),
         ),
-        ("src/lib.rs", importer.to_string()),
-        ("tests/statement.rs", fill(test, &values)),
+        ("src/lib.rs", code.to_string()),
+        (
+            match kind {
+                PluginKind::Notifications => "tests/message.rs",
+                PluginKind::Transactions | PluginKind::Trades => "tests/statement.rs",
+            },
+            fill(test, &values),
+        ),
         ("justfile", fill(template!("justfile"), &with_parts)),
         (".gitignore", template!("gitignore").to_string()),
         ("README.md", fill(template!("README.md"), &with_parts)),
@@ -557,8 +605,24 @@ fn next_steps(project: &Project, has_wasm_target: bool) -> String {
             project.details.license
         ));
     }
-    steps.push("Write your importer in src/lib.rs, and test it with: just test".to_string());
-    steps.push("Try it in hedjr: just dev".to_string());
+    match project.kind {
+        PluginKind::Notifications => {
+            steps.push(
+                "Put the settings your service needs in hedjr-plugin.json, write your notifier in \
+                 src/lib.rs, and test it with: just test"
+                    .to_string(),
+            );
+            steps.push(
+                "Try it in hedjr: just dev, then turn it on under Settings → Notifications"
+                    .to_string(),
+            );
+        }
+        PluginKind::Transactions | PluginKind::Trades => {
+            steps
+                .push("Write your importer in src/lib.rs, and test it with: just test".to_string());
+            steps.push("Try it in hedjr: just dev".to_string());
+        }
+    }
     steps.push(match project.ci {
         Some(_) => "Publish it: just check, then just release".to_string(),
         None => "Publish it: just check, then just package".to_string(),

@@ -146,6 +146,30 @@ fn only_what_is_not_given_is_asked_for() {
 }
 
 #[test]
+fn a_notification_plugin_starts_with_settings_that_work() {
+    let around = surroundings();
+    let list = all_but("--kind", "");
+    let (project, output) = answer(&as_strs(&list), &around, &["3"]);
+    let project = project.unwrap();
+    assert_eq!(project.kind, PluginKind::Notifications);
+    assert!(output.contains("3) Notifications"), "{output}");
+
+    let manifest = AuthorManifest::parse(&file(&project, MANIFEST_FILE)).unwrap();
+    assert_eq!(manifest.settings, example_settings());
+    let readme = file(&project, "README.md");
+    assert!(readme.contains("**Settings → Notifications**"), "{readme}");
+    assert!(
+        readme.contains("tests/message.rs") && !readme.contains("import"),
+        "{readme}"
+    );
+    assert!(next_steps(&project, true).contains("Settings → Notifications"));
+
+    // Other kinds have none.
+    let importer = plan(args(&ALL), &around, None).unwrap();
+    assert!(!file(&importer, MANIFEST_FILE).contains("settings"));
+}
+
+#[test]
 fn an_invalid_answer_is_asked_for_again() {
     let around = surroundings();
     let list = all_but("my-bank", "");
@@ -168,7 +192,7 @@ fn an_invalid_answer_is_asked_for_again() {
 
     // There is no suggestion for the kind, so an empty answer isn't one.
     let list = all_but("--kind", "");
-    let (project, output) = answer(&as_strs(&list), &around, &["", "3", "2"]);
+    let (project, output) = answer(&as_strs(&list), &around, &["", "4", "2"]);
     assert_eq!(project.unwrap().kind, PluginKind::Trades);
     assert_eq!(output.matches("> ").count(), 3, "{output}");
 }

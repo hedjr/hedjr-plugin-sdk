@@ -40,7 +40,7 @@ macro_rules! export_bank_transaction_importer {
                 }
             }
 
-            $crate::bindings::export!(HedjrPluginExport with_types_in $crate::bindings);
+    $crate::bindings::export!(HedjrPluginExport with_types_in $crate::bindings);
         };
     };
 }
@@ -89,6 +89,38 @@ macro_rules! export_investment_trade_importer {
 
             $crate::bindings::trade::export!(
                 HedjrPluginExport with_types_in $crate::bindings::trade
+            );
+        };
+    };
+}
+
+/// Implements the component exports for a [`Notifier`](crate::Notifier), as
+/// [`export_bank_transaction_importer!`] does for a
+/// [`BankTransactionImporter`](crate::BankTransactionImporter).
+#[macro_export]
+macro_rules! export_notifier {
+    ($notifier:ty) => {
+        #[cfg(target_arch = "wasm32")]
+        const _: () = {
+            use $crate::bindings::notification::exports::hedjr::plugin::notifier as wit;
+
+            pub struct HedjrPluginExport;
+
+            impl wit::Guest for HedjrPluginExport {
+                fn send(
+                    message: wit::Message,
+                    settings: Vec<wit::SettingValue>,
+                ) -> Result<(), String> {
+                    <$notifier as $crate::Notifier>::send(
+                        &$crate::__export::notification::message(message),
+                        &$crate::__export::notification::settings(settings),
+                        &$crate::__export::notification::Hedjr,
+                    )
+                }
+            }
+
+            $crate::bindings::notification::export!(
+                HedjrPluginExport with_types_in $crate::bindings::notification
             );
         };
     };
@@ -196,6 +228,63 @@ pub mod __export {
                 }
                 Err(ImportError::Unsupported(message)) => {
                     Err(wit::ImportError::Unsupported(message))
+                }
+            }
+        }
+    }
+
+    pub mod notification {
+        use crate::{
+            bindings::notification::{
+                exports::hedjr::plugin::notifier as wit, hedjr::plugin::http as wit_http,
+            },
+            HttpClient, HttpError, Message, Method, Priority, Request, Response, Settings,
+        };
+
+        pub fn message(message: wit::Message) -> Message {
+            Message {
+                title: message.title,
+                text: message.text,
+                label: message.label,
+                emoji: message.emoji,
+                priority: match message.priority {
+                    wit::Priority::Low => Priority::Low,
+                    wit::Priority::Normal => Priority::Normal,
+                    wit::Priority::High => Priority::High,
+                },
+            }
+        }
+
+        pub fn settings(values: Vec<wit::SettingValue>) -> Settings {
+            Settings::new(values.into_iter().map(|v| (v.key, v.value)))
+        }
+
+        /// Asks hedjr to make the request.
+        pub struct Hedjr;
+
+        impl HttpClient for Hedjr {
+            fn send(&self, request: Request) -> Result<Response, HttpError> {
+                let request = wit_http::Request {
+                    method: match request.method {
+                        Method::Get => wit_http::Method::Get,
+                        Method::Post => wit_http::Method::Post,
+                        Method::Put => wit_http::Method::Put,
+                        Method::Patch => wit_http::Method::Patch,
+                        Method::Delete => wit_http::Method::Delete,
+                    },
+                    url: request.url,
+                    headers: request.headers,
+                    body: request.body,
+                };
+                match wit_http::send(&request) {
+                    Ok(response) => Ok(Response {
+                        status: response.status,
+                        headers: response.headers,
+                        body: response.body,
+                    }),
+                    Err(wit_http::HttpError::Refused(reason)) => Err(HttpError::Refused(reason)),
+                    Err(wit_http::HttpError::Failed(reason)) => Err(HttpError::Failed(reason)),
+                    Err(wit_http::HttpError::TimedOut) => Err(HttpError::TimedOut),
                 }
             }
         }
