@@ -1,8 +1,8 @@
 # hedjr-plugin-sdk
 
 Everything needed to write, check and run plugins for hedjr, a budgeting app.
-Plugins are WebAssembly components that read bank and broker statements, or send
-hedjr's notifications to another service.
+Plugins are WebAssembly components that read bank and broker statements, send
+hedjr's notifications to another service, or fetch the prices of investments.
 
 | Folder | Crate | What it is |
 |---|---|---|
@@ -49,17 +49,19 @@ On other systems, build it from this repository with
 cargo test --workspace
 ```
 
-The sandbox tests run compiled copies of three plugins that misbehave on purpose:
+The sandbox tests run compiled copies of four plugins that misbehave on purpose:
 
 - `tests/test-hostile`, an importer that breaks the limits of the sandbox.
 - `tests/test-notifier`, a notification plugin that tries to get around the rules
   for web requests.
+- `tests/test-prices`, a price plugin that does the same, and otherwise gets its
+  prices from a server that a test runs.
 - `tests/test-http-importer`, an importer that wants to make web requests, which
   hedjr has to refuse to load.
 
 The copies are committed in `host/tests/fixtures/`. After changing one of the
 plugins or the contract, rebuild them with `just fixtures`. That needs
-`rustup target add wasm32-wasip2`. hedjr's own tests use copies of the first two.
+`rustup target add wasm32-wasip2`. hedjr's own tests use copies of the first three.
 
 The tests of generated projects also need that target and
 [just](https://just.systems), and are skipped without them.
@@ -76,8 +78,8 @@ package version. Any change that isn't purely additive needs a new version of bo
 
 ### Network access
 
-A plugin has no network access of its own. A notification plugin can ask hedjr to
-make a web request, and `host/src/network.rs` decides which ones are allowed. That
+A plugin has no network access of its own. Notification and price plugins can ask
+hedjr to make a web request, and `host/src/network.rs` decides which ones are allowed. That
 file is all there is to it, so read it before changing anything about requests:
 
 - Requests only go to the plugin's `server` settings, which users see before they

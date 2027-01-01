@@ -155,7 +155,7 @@ fn a_notification_plugin_starts_with_settings_that_work() {
     assert!(output.contains("3) Notifications"), "{output}");
 
     let manifest = AuthorManifest::parse(&file(&project, MANIFEST_FILE)).unwrap();
-    assert_eq!(manifest.settings, example_settings());
+    assert_eq!(manifest.settings, example_settings(project.kind));
     let readme = file(&project, "README.md");
     assert!(readme.contains("**Settings → Notifications**"), "{readme}");
     assert!(
@@ -167,6 +167,29 @@ fn a_notification_plugin_starts_with_settings_that_work() {
     // Other kinds have none.
     let importer = plan(args(&ALL), &around, None).unwrap();
     assert!(!file(&importer, MANIFEST_FILE).contains("settings"));
+}
+
+#[test]
+fn a_price_plugin_starts_with_settings_that_work() {
+    let around = surroundings();
+    let list = all_but("--kind", "");
+    let (project, output) = answer(&as_strs(&list), &around, &["4"]);
+    let project = project.unwrap();
+    assert_eq!(project.kind, PluginKind::Prices);
+    assert!(output.contains("4) Investment prices"), "{output}");
+
+    let manifest = AuthorManifest::parse(&file(&project, MANIFEST_FILE)).unwrap();
+    assert_eq!(manifest.settings, example_settings(project.kind));
+    let readme = file(&project, "README.md");
+    assert!(
+        readme.contains("**Settings → Investment prices**"),
+        "{readme}"
+    );
+    assert!(
+        readme.contains("tests/prices.rs") && !readme.contains("import"),
+        "{readme}"
+    );
+    assert!(next_steps(&project, true).contains("Settings → Investment prices"));
 }
 
 #[test]
@@ -192,7 +215,7 @@ fn an_invalid_answer_is_asked_for_again() {
 
     // There is no suggestion for the kind, so an empty answer isn't one.
     let list = all_but("--kind", "");
-    let (project, output) = answer(&as_strs(&list), &around, &["", "4", "2"]);
+    let (project, output) = answer(&as_strs(&list), &around, &["", "5", "2"]);
     assert_eq!(project.unwrap().kind, PluginKind::Trades);
     assert_eq!(output.matches("> ").count(), 3, "{output}");
 }

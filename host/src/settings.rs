@@ -1,5 +1,5 @@
-//! The settings a notification plugin declares in its manifest. Those of the
-//! type `server` are also the only addresses it can connect to.
+//! The settings a plugin with network access declares in its manifest. Those of
+//! the type `server` are also the only addresses it can connect to.
 
 use {
     crate::{HostError, HostResult, PluginKind},
@@ -150,15 +150,16 @@ pub(crate) fn validate(settings: &[Setting]) -> Result<(), String> {
 pub(crate) fn check_fit(kind: PluginKind, settings: &[Setting]) -> Result<(), String> {
     let servers = settings.iter().any(|s| s.kind == SettingType::Server);
     match kind {
-        PluginKind::Notifications if !servers => Err(
-            "a notification plugin can only connect to its settings of the type 'server', and it \
-             has none, so it couldn't send anything"
-                .to_string(),
-        ),
-        PluginKind::Notifications => Ok(()),
+        PluginKind::Notifications | PluginKind::Prices if !servers => Err(format!(
+            "a plugin that {} can only connect to its settings of the type 'server', and it has \
+             none, so it couldn't connect to anything",
+            kind.does()
+        )),
+        PluginKind::Notifications | PluginKind::Prices => Ok(()),
         PluginKind::Transactions | PluginKind::Trades if settings.is_empty() => Ok(()),
         PluginKind::Transactions | PluginKind::Trades => Err(format!(
-            "it has 'settings', but the plugin {}, and only a notification plugin can have those",
+            "it has 'settings', but the plugin {}, and only a notification plugin or a \
+             price plugin can have those",
             kind.does()
         )),
     }

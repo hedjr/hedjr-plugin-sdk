@@ -150,7 +150,7 @@ fn every_kind_passes_its_own_tests_and_validates() {
         return;
     }
     let _one = BUILDS.lock().unwrap_or_else(|e| e.into_inner());
-    for kind in ["transactions", "trades", "notifications"] {
+    for kind in ["transactions", "trades", "notifications", "prices"] {
         let id = format!("kind-{kind}");
         let project = init(&id, &[&format!("--kind={kind}")]);
         let tests = succeeds("cargo", &["test"], &project);

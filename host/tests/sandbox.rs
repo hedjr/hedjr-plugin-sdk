@@ -1,11 +1,15 @@
-//! Runs a plugin that misbehaves on request, to test the sandbox's limits.
+//! Runs plugins that misbehave on request, to test the sandbox's limits.
+
+#[path = "../../tests/support/server.rs"]
+mod server;
 
 use {
     hedjr_plugin_host::{
         HostError, LoadedPlugin, OptionValue, PluginKind, PluginManifest, PluginRuntime,
-        MAX_PLUGIN_BYTES,
+        PriceError, MAX_PLUGIN_BYTES,
     },
-    std::sync::Arc,
+    server::{Reply, Server},
+    std::{collections::HashMap, sync::Arc},
 };
 
 /// Built from `tests/test-hostile` by `just fixtures`.
@@ -177,4 +181,58 @@ fn identical_files_share_their_code_when_loaded_at_the_same_moment() {
     assert!(loaded
         .iter()
         .all(|plugin| Arc::ptr_eq(&plugin.code, &loaded[0].code)));
+}
+
+#[test]
+fn a_price_plugin_reaches_nothing_but_its_own_server() {
+    let (own, target) = (
+        Server::start(|_| Reply::ok("EUR")),
+        Server::start(|_| Reply::ok("EUR")),
+    );
+    let runtime = PluginRuntime::global().unwrap();
+    let manifest =
+        PluginManifest::parse(include_str!("fixtures/test-prices/hedjr-plugin.json")).unwrap();
+    let plugin = runtime
+        .load(
+            &manifest,
+            include_bytes!("fixtures/test-prices/plugin.wasm"),
+        )
+        .unwrap();
+    let address = target.base.trim_start_matches("http://");
+    for (mode, other, expected) in [
+        ("connect", address, "not connected"),
+        // This name is always known, so only the sandbox can make it fail.
+        ("look-up", "localhost:80", "not found"),
+        (
+            "request",
+            target.base.as_str(),
+            "isn't one of the plugin's servers",
+        ),
+        (
+            "request",
+            "http://169.254.169.254/",
+            "isn't one of the plugin's servers",
+        ),
+    ] {
+        let values: HashMap<String, String> = [
+            ("server", own.base.as_str()),
+            ("mode", mode),
+            ("other", other),
+        ]
+        .map(|(key, value)| (key.to_string(), value.to_string()))
+        .into();
+        let today = "2027-01-08".parse().unwrap();
+        for error in [
+            runtime
+                .search_listings(&plugin, "abc", &values)
+                .unwrap_err(),
+            runtime
+                .price_history(&plugin, "abc", today, today, &values)
+                .unwrap_err(),
+        ] {
+            let (PriceError::Listing(text) | PriceError::Unavailable(text)) = &error;
+            assert!(text.contains(expected), "{mode}: {text}");
+        }
+    }
+    assert!(own.requests().is_empty() && target.requests().is_empty());
 }

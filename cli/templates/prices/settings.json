@@ -1,0 +1,15 @@
+[
+  {
+    "key": "server",
+    "type": "server",
+    "default": "https://api.example.com",
+    "editable": false
+  },
+  {
+    "key": "key",
+    "label": "API key",
+    "type": "secret",
+    "required": true,
+    "help": "Where users find the key."
+  }
+]

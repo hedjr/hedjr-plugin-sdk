@@ -17,8 +17,8 @@ use {
     anyhow::{Context, Result},
     clap::{Parser, Subcommand, ValueEnum},
     hedjr_plugin_host::{
-        permissions, IndexClient, IndexConfig, LoadedPlugin, OptionKind, PluginKind,
-        PluginManifest, PluginRuntime, PluginUrl, API_VERSION, MANIFEST_FILE,
+        permissions, IndexClient, IndexConfig, LoadedPlugin, OptionKind, PluginManifest,
+        PluginRuntime, PluginUrl, API_VERSION, MANIFEST_FILE,
     },
     package::{check_expected_version, load_build, read_author_manifest, refuse_core_id, Build},
     std::{path::PathBuf, sync::OnceLock},
@@ -131,7 +131,7 @@ fn print_plugin(plugin: &LoadedPlugin) {
     ] {
         println!("{label:<12} {}", printable(value));
     }
-    if manifest.kind == PluginKind::Notifications {
+    if manifest.kind.has_network_access() {
         return print_access(manifest);
     }
     println!(
@@ -169,7 +169,7 @@ fn print_plugin(plugin: &LoadedPlugin) {
     }
 }
 
-/// What a notification plugin connects to and asks for, as users see it before
+/// What a plugin with network access connects to and asks for, as users see it before
 /// they install it.
 fn print_access(manifest: &PluginManifest) {
     for server in permissions(manifest).servers {
@@ -238,7 +238,7 @@ async fn check_url(url: PluginUrl, expect_version: Option<String>, json: bool) -
                 "kind": manifest.kind,
                 "license": manifest.license,
         });
-        if manifest.kind == PluginKind::Notifications {
+        if manifest.kind.has_network_access() {
             details["settings"] = serde_json::to_value(&manifest.settings)?;
         }
         println!("{details}");

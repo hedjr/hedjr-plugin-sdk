@@ -7,16 +7,16 @@
 //! stdout is discarded. Stderr is captured and logged, so a plugin's panic
 //! message ends up in hedjr.log.
 //!
-//! Notification plugins get one more function, which asks hedjr to make a web
-//! request. The rules for those are in `network.rs`.
+//! Notification and price plugins get one more function, which asks hedjr to make
+//! a web request. The rules for those are in `network.rs`.
 
 use {
     crate::{
         is_valid_isin,
         network::{self, Access, AllowedServer},
-        HostError, HostResult, ImportOption, ImportedTradeKind, Message, OptionKind, OptionValue,
-        ParsedTrade, ParsedTransaction, PluginKind, PluginManifest, Priority, SettingType,
-        API_VERSION, MAX_PLUGIN_BYTES,
+        prices, HostError, HostResult, ImportOption, ImportedTradeKind, Listing, Message,
+        OptionKind, OptionValue, ParsedTrade, ParsedTransaction, PluginKind, PluginManifest,
+        PriceHistory, Priority, SettingType, API_VERSION, MAX_PLUGIN_BYTES,
     },
     chrono::NaiveDate,
     log::warn,
@@ -55,7 +55,7 @@ mod trade_bindings {
     });
 }
 
-/// The notification world, the only one that imports `http`.
+/// The notification world, which imports `http`.
 mod notification_bindings {
     wasmtime::component::bindgen!({
         world: "notification-delivery",
@@ -63,10 +63,21 @@ mod notification_bindings {
     });
 }
 
+/// The price world. Its copy of `http` isn't used: an import is found by its name,
+/// and the notification world's is the same.
+mod price_bindings {
+    wasmtime::component::bindgen!({
+        world: "investment-prices",
+        path: "../sdk/wit",
+        with: { "hedjr:plugin/http": super::notification_bindings::hedjr::plugin::http },
+    });
+}
+
 use bindings::hedjr::plugin::types as wit;
 use notification_bindings::{
     exports::hedjr::plugin::notifier as notifier_wit, hedjr::plugin::http as http_wit,
 };
+use price_bindings::exports::hedjr::plugin::price_source as price_wit;
 use trade_bindings::hedjr::plugin::types as trade_wit;
 
 /// How far a plugin instance's memory may grow. A 20 MB statement is copied
@@ -86,7 +97,7 @@ pub const QUICK_FUEL: u64 = 1_000_000_000;
 /// How much of a file `detect` is shown.
 pub const DETECT_HEAD_BYTES: usize = 4096;
 
-/// The longest error of a notification plugin that is kept, in characters.
+/// The longest error of a plugin with network access that is kept, in characters.
 const MAX_ERROR_CHARS: usize = 300;
 
 const STDERR_CAPACITY: usize = 64 * 1024;
@@ -95,7 +106,7 @@ struct PluginState {
     wasi: WasiCtx,
     table: ResourceTable,
     limits: StoreLimits,
-    /// What a notification plugin may connect to during this call.
+    /// What a plugin may connect to during this call.
     access: Option<Access>,
 }
 
@@ -115,7 +126,7 @@ impl http_wit::Host for PluginState {
     ) -> Result<http_wit::Response, http_wit::HttpError> {
         let Some(access) = &mut self.access else {
             return Err(http_wit::HttpError::Refused(
-                "web requests can only be made while sending a message".to_string(),
+                "web requests can only be made while hedjr uses the plugin".to_string(),
             ));
         };
         let request = network::Request {
@@ -145,7 +156,7 @@ impl http_wit::Host for PluginState {
     }
 }
 
-/// The clock of a notification plugin. Sleeping doesn't use instructions, so
+/// The clock of a plugin with network access. Sleeping doesn't use instructions, so
 /// without this a plugin could sleep past its time limit.
 struct LimitedClock<'a> {
     clocks: WasiClocksCtxView<'a>,
@@ -202,13 +213,42 @@ impl std::fmt::Display for NotifyError {
 
 impl std::error::Error for NotifyError {}
 
+/// Why a price plugin has no answer. The text is for the user, without the
+/// plugin's secrets.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PriceError {
+    /// Only what was asked for has a problem.
+    Listing(String),
+    /// The source can't be used now, or took too long, so asking it for
+    /// something else has no use either.
+    Unavailable(String),
+}
+
+impl std::fmt::Display for PriceError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let (PriceError::Listing(message) | PriceError::Unavailable(message)) = self;
+        f.write_str(message)
+    }
+}
+
+impl std::error::Error for PriceError {}
+
+/// What a plugin with network access gets for one call, worked out from its
+/// manifest and what the user filled in.
+struct Prepared {
+    access: Access,
+    secrets: Vec<String>,
+    /// By key, without those that have no value.
+    settings: Vec<(String, String)>,
+}
+
 pub struct PluginRuntime {
     engine: Engine,
     linker: Linker<PluginState>,
-    /// The same, and `http`. Only for notification plugins.
+    /// The same, and `http`. Only for plugins with network access.
     network_linker: Linker<PluginState>,
     parse_fuel: u64,
-    notify_time: Duration,
+    network_time: Duration,
     /// Compiled plugins still in use, by file hash. Every install of the same
     /// file shares one, whatever its manifest says.
     compiled: Mutex<HashMap<String, Weak<CompiledPlugin>>>,
@@ -219,6 +259,7 @@ enum Pre {
     Transactions(bindings::BankTransactionImportPre<PluginState>),
     Trades(trade_bindings::InvestmentTradeImportPre<PluginState>),
     Notifications(notification_bindings::NotificationDeliveryPre<PluginState>),
+    Prices(price_bindings::InvestmentPricesPre<PluginState>),
 }
 
 /// The code of a plugin, ready to be instantiated. Static information
@@ -307,16 +348,16 @@ impl PluginRuntime {
             linker,
             network_linker,
             parse_fuel,
-            notify_time: network::TOTAL_TIME,
+            network_time: network::TOTAL_TIME,
             compiled: Mutex::default(),
         })
     }
 
-    /// This runtime with less time to send a message, so that a test doesn't
-    /// have to wait for all of it.
-    pub fn with_notify_time(self, notify_time: Duration) -> Self {
+    /// This runtime with less time for a call that uses the network, so that a
+    /// test doesn't have to wait for all of it.
+    pub fn with_network_time(self, network_time: Duration) -> Self {
         PluginRuntime {
-            notify_time,
+            network_time,
             ..self
         }
     }
@@ -395,8 +436,8 @@ impl PluginRuntime {
     }
 
     /// Compiles `bytes`, checks that it is a component implementing one of
-    /// the worlds with no imports beyond WASI, or `http` for a notification
-    /// plugin, and reads an importer's static information.
+    /// the worlds with no imports beyond WASI, or `http` for a notification or
+    /// price plugin, and reads an importer's static information.
     fn compile_component(
         &self,
         plugin_id: &str,
@@ -414,14 +455,19 @@ impl PluginRuntime {
             .network_linker
             .instantiate_pre(&component)
             .map_err(unsupported)?;
-        let pre = match notification_bindings::NotificationDeliveryPre::new(with_network) {
-            Ok(pre) => Pre::Notifications(pre),
-            Err(notifications_error) => {
+        let notifier = notification_bindings::NotificationDeliveryPre::new(with_network.clone());
+        let pre = match (
+            notifier,
+            price_bindings::InvestmentPricesPre::new(with_network),
+        ) {
+            (Ok(pre), _) => Pre::Notifications(pre),
+            (_, Ok(pre)) => Pre::Prices(pre),
+            (Err(notifications_error), Err(prices_error)) => {
                 // Only this linker is ever used for an importer.
                 let instance_pre = self.linker.instantiate_pre(&component).map_err(|e| {
                     HostError::PluginError(format!(
-                        "plugin wants to make web requests, which only a notification plugin \
-                         can do: {e:#}"
+                        "plugin wants to make web requests, which only a notification plugin or a \
+                         price plugin can do: {e:#}"
                     ))
                 })?;
                 match bindings::BankTransactionImportPre::new(instance_pre.clone()) {
@@ -433,7 +479,7 @@ impl PluginRuntime {
                                 return Err(HostError::PluginError(format!(
                                     "plugin implements none of the hedjr:plugin interfaces \
                                      (api {API_VERSION}): {transactions_error:#}; \
-                                     {trades_error:#}; {notifications_error:#}"
+                                     {trades_error:#}; {notifications_error:#}; {prices_error:#}"
                                 )))
                             }
                         }
@@ -466,7 +512,7 @@ impl PluginRuntime {
                         .collect::<Vec<_>>(),
                 ))
             })?,
-            Pre::Notifications(_) => (Vec::new(), Vec::new()),
+            Pre::Notifications(_) | Pre::Prices(_) => (Vec::new(), Vec::new()),
         };
 
         Ok(CompiledPlugin {
@@ -475,6 +521,7 @@ impl PluginRuntime {
                 Pre::Transactions(_) => PluginKind::Transactions,
                 Pre::Trades(_) => PluginKind::Trades,
                 Pre::Notifications(_) => PluginKind::Notifications,
+                Pre::Prices(_) => PluginKind::Prices,
             },
             extensions: extensions
                 .into_iter()
@@ -504,7 +551,7 @@ impl PluginRuntime {
                     .hedjr_plugin_investment_trade_importer()
                     .call_detect(&mut *store, filename, head)
             }),
-            Pre::Notifications(_) => return 0,
+            Pre::Notifications(_) | Pre::Prices(_) => return 0,
         };
         match score {
             Ok(score) => score.min(100),
@@ -593,6 +640,46 @@ impl PluginRuntime {
         }
     }
 
+    /// Works out what a plugin with network access can connect to and gets.
+    /// `values` has what the user filled in, by the setting's key; an empty value
+    /// gets the default.
+    fn prepare(
+        &self,
+        plugin: &LoadedPlugin,
+        values: &HashMap<String, String>,
+    ) -> HostResult<Prepared> {
+        let mut servers = Vec::new();
+        let mut secrets = Vec::new();
+        let mut settings = Vec::new();
+        for setting in &plugin.manifest.settings {
+            let entered = values
+                .get(&setting.key)
+                .filter(|value| setting.is_editable() && !value.trim().is_empty());
+            let Some(value) = entered.or(setting.default.as_ref()) else {
+                continue;
+            };
+            match setting.kind {
+                SettingType::Text => {}
+                SettingType::Secret => secrets.push(value.clone()),
+                SettingType::Server => {
+                    let label = setting.label.as_deref().unwrap_or(&setting.key);
+                    servers.push(AllowedServer {
+                        url: crate::check_user_server(label, value)?,
+                        from_manifest: entered.is_none(),
+                    });
+                }
+            }
+            settings.push((setting.key.clone(), value.clone()));
+        }
+        // A secret that contains another one is replaced first.
+        secrets.sort_by_key(|secret| std::cmp::Reverse(secret.len()));
+        Ok(Prepared {
+            access: Access::new(servers, self.network_time),
+            secrets,
+            settings,
+        })
+    }
+
     /// Sends one message with a notification plugin. `values` has what the user
     /// filled in, by the setting's key; an empty value gets the default. What
     /// the plugin can connect to follows from those and its manifest, but
@@ -618,36 +705,17 @@ impl PluginRuntime {
             )));
         };
 
-        let mut servers = Vec::new();
-        let mut secrets = Vec::new();
-        let mut settings = Vec::new();
-        for setting in &plugin.manifest.settings {
-            let entered = values
-                .get(&setting.key)
-                .filter(|value| setting.is_editable() && !value.trim().is_empty());
-            let Some(value) = entered.or(setting.default.as_ref()) else {
-                continue;
-            };
-            match setting.kind {
-                SettingType::Text => {}
-                SettingType::Secret => secrets.push(value.clone()),
-                SettingType::Server => {
-                    let label = setting.label.as_deref().unwrap_or(&setting.key);
-                    let url = crate::check_user_server(label, value)
-                        .map_err(|e| refuse(e.to_string()))?;
-                    servers.push(AllowedServer {
-                        url,
-                        from_manifest: entered.is_none(),
-                    });
-                }
-            }
-            settings.push(notifier_wit::SettingValue {
-                key: setting.key.clone(),
-                value: value.clone(),
-            });
-        }
-        // A secret that contains another one is replaced first.
-        secrets.sort_by_key(|secret| std::cmp::Reverse(secret.len()));
+        let Prepared {
+            access,
+            secrets,
+            settings,
+        } = self
+            .prepare(plugin, values)
+            .map_err(|e| refuse(e.to_string()))?;
+        let settings: Vec<_> = settings
+            .into_iter()
+            .map(|(key, value)| notifier_wit::SettingValue { key, value })
+            .collect();
 
         let message = notifier_wit::Message {
             title: message.title.clone(),
@@ -661,30 +729,164 @@ impl PluginRuntime {
             },
         };
         let fuel = self.parse_fuel.min(QUICK_FUEL);
-        let (result, access) = self.call_with(
-            id,
-            fuel,
-            Some(Access::new(servers, self.notify_time)),
-            &secrets,
-            |store| {
-                let instance = pre.instantiate(&mut *store)?;
-                instance
-                    .hedjr_plugin_notifier()
-                    .call_send(&mut *store, &message, &settings)
-            },
-        );
+        let (result, access) = self.call_with(id, fuel, Some(access), &secrets, |store| {
+            let instance = pre.instantiate(&mut *store)?;
+            instance
+                .hedjr_plugin_notifier()
+                .call_send(&mut *store, &message, &settings)
+        });
         let reason = match result {
             Ok(Ok(())) => return Ok(()),
-            Ok(Err(reason)) if reason.trim().is_empty() => {
-                "the plugin failed without a reason".to_string()
-            }
-            Ok(Err(reason)) => reason,
+            Ok(Err(reason)) => reason_or_default(reason),
             Err(e) => e.to_string(),
         };
         Err(NotifyError {
             message: error_text(&reason, &secrets),
             timed_out: access.is_some_and(|access| access.timed_out()),
         })
+    }
+
+    /// Listings that match a name, ticker or ISIN. `values` is as for
+    /// [`Self::notify`], and so is what has to be checked before.
+    ///
+    /// This blocks, for up to 30 seconds.
+    pub fn search_listings(
+        &self,
+        plugin: &LoadedPlugin,
+        query: &str,
+        values: &HashMap<String, String>,
+    ) -> Result<Vec<Listing>, PriceError> {
+        self.call_prices(
+            plugin,
+            values,
+            |pre, store, settings| {
+                let instance = pre.instantiate(&mut *store)?;
+                instance
+                    .hedjr_plugin_price_source()
+                    .call_search(&mut *store, query, settings)
+            },
+            |listings, _| {
+                let listings = listings
+                    .into_iter()
+                    .map(|listing| {
+                        let checked = Listing {
+                            id: listing.id,
+                            symbol: listing.symbol,
+                            name: listing.name,
+                            exchange: listing.exchange,
+                            security_type: listing.security_type,
+                            currency: listing.currency,
+                            last_price: None,
+                        };
+                        (checked, listing.last_price)
+                    })
+                    .collect();
+                prices::check_listings(listings)
+            },
+        )
+    }
+
+    /// The closing prices of a listing from `start` up to and including `end`,
+    /// which is never after today. Impossible ones are left out. Whether they're
+    /// in the right currency is up to the caller.
+    ///
+    /// This blocks, for up to 30 seconds.
+    pub fn price_history(
+        &self,
+        plugin: &LoadedPlugin,
+        listing: &str,
+        start: NaiveDate,
+        end: NaiveDate,
+        values: &HashMap<String, String>,
+    ) -> Result<PriceHistory, PriceError> {
+        let (first, last) = (start.to_string(), end.to_string());
+        self.call_prices(
+            plugin,
+            values,
+            |pre, store, settings| {
+                let instance = pre.instantiate(&mut *store)?;
+                instance.hedjr_plugin_price_source().call_history(
+                    &mut *store,
+                    listing,
+                    &first,
+                    &last,
+                    settings,
+                )
+            },
+            |history, secrets| {
+                let prices = history
+                    .prices
+                    .into_iter()
+                    .map(|daily| (daily.date, daily.price))
+                    .collect();
+                let (history, dropped) =
+                    prices::check_history(&history.currency, prices, start, end)?;
+                if let Some(first) = dropped.first() {
+                    warn!(
+                        "Dropped {} price(s) of plugin '{}', such as {}",
+                        dropped.len(),
+                        plugin.manifest.id,
+                        error_text(first, secrets)
+                    );
+                }
+                Ok(history)
+            },
+        )
+    }
+
+    /// Runs one function of a price plugin, and then `check` on its answer.
+    fn call_prices<R, T>(
+        &self,
+        plugin: &LoadedPlugin,
+        values: &HashMap<String, String>,
+        call: impl FnOnce(
+            &price_bindings::InvestmentPricesPre<PluginState>,
+            &mut Store<PluginState>,
+            &[price_wit::SettingValue],
+        ) -> wasmtime::Result<Result<R, price_wit::PriceError>>,
+        check: impl FnOnce(R, &[String]) -> Result<T, String>,
+    ) -> Result<T, PriceError> {
+        let Pre::Prices(pre) = &plugin.code.pre else {
+            return Err(PriceError::Unavailable(format!(
+                "'{}' {}, so it can't fetch prices",
+                plugin.manifest.name,
+                plugin.code.kind.does()
+            )));
+        };
+        let Prepared {
+            access,
+            secrets,
+            settings,
+        } = self
+            .prepare(plugin, values)
+            .map_err(|e| PriceError::Unavailable(e.to_string()))?;
+        let settings: Vec<_> = settings
+            .into_iter()
+            .map(|(key, value)| price_wit::SettingValue { key, value })
+            .collect();
+
+        let (result, access) = self.call_with(
+            &plugin.manifest.id,
+            self.parse_fuel,
+            Some(access),
+            &secrets,
+            |store| call(pre, store, &settings),
+        );
+        let (reason, unavailable) = match result {
+            Ok(Ok(answer)) => match check(answer, &secrets) {
+                Ok(checked) => return Ok(checked),
+                Err(reason) => (reason, false),
+            },
+            Ok(Err(price_wit::PriceError::Listing(reason))) => (reason, false),
+            Ok(Err(price_wit::PriceError::Unavailable(reason))) => (reason, true),
+            Err(e) => (e.to_string(), false),
+        };
+        let message = error_text(&reason_or_default(reason), &secrets);
+        if unavailable || access.is_some_and(|access| access.timed_out()) {
+            Err(PriceError::Unavailable(message))
+        } else {
+            Err(PriceError::Listing(message))
+        }
     }
 
     /// Runs `f` against a fresh store, which it instantiates the plugin in.
@@ -736,6 +938,14 @@ impl PluginRuntime {
 
         let result = result.map_err(|e| describe_failure(plugin_id, e));
         (result, store.into_data().access)
+    }
+}
+
+fn reason_or_default(reason: String) -> String {
+    if reason.trim().is_empty() {
+        "the plugin failed without a reason".to_string()
+    } else {
+        reason
     }
 }
 
@@ -835,24 +1045,11 @@ fn parsed_transaction(
 }
 
 fn plugin_date(plugin_id: &str, date: &str) -> HostResult<NaiveDate> {
-    // Exactly YYYY-MM-DD: chrono's %Y alone also accepts signed years of any
-    // length, such as "+262142-12-31".
-    let well_formed = date.len() == 10
-        && date.chars().enumerate().all(|(i, c)| {
-            if i == 4 || i == 7 {
-                c == '-'
-            } else {
-                c.is_ascii_digit()
-            }
-        });
-    well_formed
-        .then(|| NaiveDate::parse_from_str(date, "%Y-%m-%d").ok())
-        .flatten()
-        .ok_or_else(|| {
-            HostError::ParserError(format!(
-                "plugin '{plugin_id}' returned an invalid date '{date}'"
-            ))
-        })
+    prices::parse_date(date).ok_or_else(|| {
+        HostError::ParserError(format!(
+            "plugin '{plugin_id}' returned an invalid date '{date}'"
+        ))
+    })
 }
 
 /// An unsigned decimal from a plugin, or a parser error naming the field.

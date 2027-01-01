@@ -6,6 +6,7 @@ members = [
     "tests/test-hostile",
     "tests/test-notifier",
     "tests/test-http-importer",
+    "tests/test-prices",
 ]
 # The tests of cli create projects in here, which stand on their own.
 exclude = ["target"]

@@ -16,11 +16,14 @@ test:
 fixtures:
     RUSTFLAGS="--remap-path-prefix=$HOME=~" \
         cargo build --profile plugin --target wasm32-wasip2 -p hedjr-plugin-test-hostile \
-        -p hedjr-plugin-test-notifier -p hedjr-plugin-test-http-importer
+        -p hedjr-plugin-test-notifier -p hedjr-plugin-test-http-importer \
+        -p hedjr-plugin-test-prices
     cargo run -p hedjr-plugin -- package {{plugins}}/hedjr_plugin_test_hostile.wasm \
         --manifest tests/test-hostile/hedjr-plugin.json --out host/tests/fixtures/test-hostile
     cargo run -p hedjr-plugin -- package {{plugins}}/hedjr_plugin_test_notifier.wasm \
         --manifest tests/test-notifier/hedjr-plugin.json --out host/tests/fixtures/test-notifier
+    cargo run -p hedjr-plugin -- package {{plugins}}/hedjr_plugin_test_prices.wasm \
+        --manifest tests/test-prices/hedjr-plugin.json --out host/tests/fixtures/test-prices
     mkdir -p host/tests/fixtures/test-http-importer
     cp {{plugins}}/hedjr_plugin_test_http_importer.wasm \
         host/tests/fixtures/test-http-importer/plugin.wasm

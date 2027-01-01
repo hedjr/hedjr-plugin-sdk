@@ -42,11 +42,11 @@ publish = false
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-hedjr-plugin-sdk = "0.4"
+hedjr-plugin-sdk = "0.5"
 ```
 
-and implements [`BankTransactionImporter`], [`InvestmentTradeImporter`] or
-[`Notifier`]. An importer looks like this:
+and implements [`BankTransactionImporter`], [`InvestmentTradeImporter`],
+[`Notifier`] or [`PriceSource`]. An importer looks like this:
 
 ```rust
 use hedjr_plugin_sdk::{BankTransactionImporter, ImportError, Options, Row};
@@ -88,7 +88,40 @@ impl Notifier for MyService {
 hedjr_plugin_sdk::export_notifier!(MyService);
 ```
 
-It can only connect to the settings of the type `server` in its
+A price plugin looks up securities and fetches their daily closing prices. It
+gets what a user searched for, or the id of a listing and a period, and never how
+many someone owns:
+
+```rust
+use hedjr_plugin_sdk::{
+    chrono::NaiveDate, HttpClient, Listing, PriceError, PriceHistory, PriceSource, Settings,
+};
+
+pub struct MySource;
+
+impl PriceSource for MySource {
+    fn search(
+        query: &str,
+        settings: &Settings,
+        http: &dyn HttpClient,
+    ) -> Result<Vec<Listing>, PriceError> { /* ... */ }
+
+    fn history(
+        listing: &str,
+        start: NaiveDate,
+        end: NaiveDate,
+        settings: &Settings,
+        http: &dyn HttpClient,
+    ) -> Result<PriceHistory, PriceError> { /* ... */ }
+}
+
+hedjr_plugin_sdk::export_price_source!(MySource);
+```
+
+Return [`PriceError::Unavailable`] when the source refuses requests, so that hedjr
+stops asking, and [`PriceError::Listing`] when only one listing has a problem.
+
+Both kinds can only connect to the settings of the type `server` in their
 `hedjr-plugin.json`. A test can pass a [`TestClient`] with chosen answers instead of
 the real web client.
 
@@ -106,7 +139,7 @@ They are in `hedjr-plugin.json`, beside `Cargo.toml`:
 }
 ```
 
-A notification plugin also has its `settings` there:
+A notification plugin or a price plugin also has its `settings` there:
 
 ```json
 "settings": [

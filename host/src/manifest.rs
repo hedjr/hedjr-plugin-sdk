@@ -39,7 +39,7 @@ pub struct AuthorManifest {
     pub description: String,
     pub author: String,
     pub license: String,
-    /// Only for a notification plugin.
+    /// Only for a plugin with network access.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub settings: Vec<Setting>,
 }
@@ -110,7 +110,7 @@ pub struct PluginManifest {
     pub description: String,
     pub author: String,
     pub license: String,
-    /// Only for a notification plugin, so an importer's manifest is the same as
+    /// Only for a plugin with network access, so an importer's manifest is the same as
     /// before these existed.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub settings: Vec<Setting>,
@@ -396,9 +396,12 @@ mod tests {
     }
 
     fn notifier(settings: Value) -> HostResult<PluginManifest> {
+        with_network(PluginKind::Notifications, settings)
+    }
+
+    fn with_network(kind: PluginKind, settings: Value) -> HostResult<PluginManifest> {
         let author = AuthorManifest::parse(&author_with(settings))?;
-        let published = author.publish(PluginKind::Notifications, &hash());
-        PluginManifest::parse(&published.to_json())
+        PluginManifest::parse(&author.publish(kind, &hash()).to_json())
     }
 
     fn ntfy() -> Value {
@@ -551,18 +554,41 @@ mod tests {
 
     #[test]
     fn settings_have_to_fit_the_kind() {
-        let error = notifier(json!([])).unwrap_err().to_string();
-        assert!(error.contains("couldn't send anything"), "{error}");
-        let error = notifier(json!([{"key": "a", "label": "A", "type": "text"}]))
-            .unwrap_err()
-            .to_string();
-        assert!(error.contains("couldn't send anything"), "{error}");
+        for kind in [PluginKind::Notifications, PluginKind::Prices] {
+            for settings in [
+                json!([]),
+                json!([{"key": "a", "label": "A", "type": "text"}]),
+            ] {
+                let error = with_network(kind, settings).unwrap_err().to_string();
+                assert!(
+                    error.contains(kind.does()) && error.contains("couldn't connect to anything"),
+                    "{error}"
+                );
+            }
+        }
 
         let error = published_error(&with(&published(), "settings", Some(ntfy())));
         assert!(
             error.contains("'settings'") && error.contains("imports transactions"),
             "{error}"
         );
+    }
+
+    #[test]
+    fn a_price_plugin_can_have_a_fixed_server_and_a_key() {
+        let manifest = with_network(
+            PluginKind::Prices,
+            json!([
+                {"key": "server", "type": "server", "default": "https://api.example.com",
+                 "editable": false},
+                {"key": "key", "label": "API key", "type": "secret", "required": true},
+            ]),
+        )
+        .unwrap();
+        assert!(manifest.to_json().contains("\"kind\": \"prices\""));
+        let asked_for = crate::permissions(&manifest).settings;
+        assert_eq!(asked_for.len(), 1);
+        assert!(asked_for[0].secret && asked_for[0].label == "API key");
     }
 
     #[test]

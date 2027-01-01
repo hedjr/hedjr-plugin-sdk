@@ -16,12 +16,22 @@ pub mod trade {
     });
 }
 
-/// The notification world, the only one with web requests.
+/// The notification world, with web requests.
 pub mod notification {
     wit_bindgen::generate!({
         world: "notification-delivery",
         path: "wit",
         pub_export_macro: true,
         default_bindings_module: "hedjr_plugin_sdk::bindings::notification",
+    });
+}
+
+/// The price world, with its own copy of the web requests.
+pub mod prices {
+    wit_bindgen::generate!({
+        world: "investment-prices",
+        path: "wit",
+        pub_export_macro: true,
+        default_bindings_module: "hedjr_plugin_sdk::bindings::prices",
     });
 }

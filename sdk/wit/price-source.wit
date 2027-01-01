@@ -1,0 +1,52 @@
+package hedjr:plugin@0.1.0;
+
+/// Looks up securities and fetches their daily prices. hedjr decides when, and
+/// checks every answer.
+interface price-source {
+    /// A setting from the plugin's manifest. Those that the user left empty
+    /// have their default, and are left out if there is none.
+    record setting-value { key: string, value: string }
+
+    /// One place where a security trades.
+    record listing {
+        /// The source's own id, which hedjr stores and passes to `history`.
+        id: string,
+        symbol: string,
+        name: string,
+        exchange: option<string>,
+        /// As the source calls it, such as "ETF".
+        security-type: option<string>,
+        /// ISO 4217. Without it, users can't choose the listing.
+        currency: option<string>,
+        /// A decimal string, as every price here.
+        last-price: option<string>,
+    }
+
+    record daily-price {
+        /// YYYY-MM-DD, in the exchange's time zone.
+        date: string,
+        /// Above zero.
+        price: string,
+    }
+
+    record price-history {
+        /// ISO 4217
+        currency: string,
+        prices: list<daily-price>,
+    }
+
+    /// The text is shown to the user.
+    variant price-error {
+        /// Only this listing has a problem, for example because it's gone.
+        listing(string),
+        /// The source can't be used now. hedjr doesn't ask for others.
+        unavailable(string),
+    }
+
+    /// Listings that match a name, ticker or ISIN, at most 50.
+    search: func(query: string, settings: list<setting-value>) -> result<list<listing>, price-error>;
+
+    /// Closing prices from `start` up to and including `end`, both YYYY-MM-DD,
+    /// at most 20,000. Days without a price are left out.
+    history: func(listing: string, start: string, end: string, settings: list<setting-value>) -> result<price-history, price-error>;
+}

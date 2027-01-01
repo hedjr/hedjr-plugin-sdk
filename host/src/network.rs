@@ -1,4 +1,5 @@
-//! Makes the web requests of notification plugins, and decides which ones.
+//! Makes the web requests of notification and price plugins, and decides which
+//! ones.
 //!
 //! This is the only way a plugin reaches the network. A request has to pass,
 //! in this order:
@@ -29,7 +30,8 @@ use {
     url::Host,
 };
 
-/// For everything a plugin does for one message.
+/// For everything a plugin does in one call: for one message, one search, or the
+/// prices of one security.
 pub(crate) const TOTAL_TIME: Duration = Duration::from_secs(30);
 const REQUEST_TIME: Duration = Duration::from_secs(10);
 const MAX_REQUESTS: usize = 10;
@@ -87,7 +89,7 @@ pub(crate) enum RequestError {
 
 type Lookup = Arc<dyn Fn(&str) -> io::Result<Vec<IpAddr>> + Send + Sync>;
 
-/// What a plugin may do while it sends one message, and what it did so far.
+/// What a plugin may do in one call, and what it did so far.
 pub(crate) struct Access {
     servers: Vec<AllowedServer>,
     deadline: Instant,
@@ -127,7 +129,7 @@ impl Access {
         self.requests += 1;
         if self.requests > MAX_REQUESTS {
             return refuse(format!(
-                "a plugin can make at most {MAX_REQUESTS} requests for one message"
+                "a plugin can make at most {MAX_REQUESTS} requests each time hedjr uses it"
             ));
         }
         let deadline = self.deadline.min(Instant::now() + self.request_time);

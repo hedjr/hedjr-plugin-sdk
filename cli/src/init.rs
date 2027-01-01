@@ -36,7 +36,7 @@ pub struct InitArgs {
     /// The name users see.
     #[arg(long)]
     name: Option<String>,
-    /// What the plugin is for: transactions, trades or notifications.
+    /// What the plugin is for: transactions, trades, notifications or prices.
     #[arg(long)]
     kind: Option<String>,
     /// One line on what the plugin does.
@@ -169,18 +169,23 @@ fn parse_kind(text: &str) -> Result<PluginKind> {
         "1" | "transactions" => Ok(PluginKind::Transactions),
         "2" | "trades" => Ok(PluginKind::Trades),
         "3" | "notifications" => Ok(PluginKind::Notifications),
+        "4" | "prices" => Ok(PluginKind::Prices),
         _ => bail!(
-            "'{text}' is not a kind of plugin; choose 1 (transactions), 2 (trades) or \
-             3 (notifications)"
+            "'{text}' is not a kind of plugin; choose 1 (transactions), 2 (trades), \
+             3 (notifications) or 4 (prices)"
         ),
     }
 }
 
-/// The settings the notification template uses. The author replaces them with
-/// what their service needs.
-fn example_settings() -> Vec<Setting> {
-    serde_json::from_str(template!("notifications/settings.json"))
-        .expect("the example settings are valid")
+/// The settings the template of this kind uses. The author replaces them with
+/// what their service or source needs.
+fn example_settings(kind: PluginKind) -> Vec<Setting> {
+    let settings = match kind {
+        PluginKind::Notifications => template!("notifications/settings.json"),
+        PluginKind::Prices => template!("prices/settings.json"),
+        PluginKind::Transactions | PluginKind::Trades => return Vec::new(),
+    };
+    serde_json::from_str(settings).expect("the example settings are valid")
 }
 
 fn parse_url(text: &str) -> Result<Option<PluginUrl>> {
@@ -283,6 +288,7 @@ fn plan(args: InitArgs, around: &Surroundings, asker: Option<&mut Asker>) -> Res
                     writeln!(asker.output, "  1) Bank transaction importer")?;
                     writeln!(asker.output, "  2) Investment trade importer")?;
                     writeln!(asker.output, "  3) Notifications")?;
+                    writeln!(asker.output, "  4) Investment prices")?;
                     asker.ask(">", None, parse_kind)?
                 }
             };
@@ -368,10 +374,7 @@ fn plan(args: InitArgs, around: &Surroundings, asker: Option<&mut Asker>) -> Res
         description,
         author,
         license,
-        settings: match kind {
-            PluginKind::Notifications => example_settings(),
-            PluginKind::Transactions | PluginKind::Trades => Vec::new(),
-        },
+        settings: example_settings(kind),
     };
     validate_version(&details.version)?;
     details.validate()?;
@@ -488,10 +491,16 @@ fn files(project: &Project) -> Vec<(&'static str, String)> {
             "notifier",
             "message",
         ),
+        PluginKind::Prices => (
+            "Then turn it on and fill in its settings under **Settings → Investment prices**.",
+            "price source",
+            "prices",
+        ),
     };
     // Where to go in hedjr after `just dev`.
     let try_it = match kind {
         PluginKind::Notifications => template!("README-try-notifications.md"),
+        PluginKind::Prices => template!("README-try-prices.md"),
         PluginKind::Transactions | PluginKind::Trades => "",
     };
 
@@ -527,6 +536,7 @@ fn files(project: &Project) -> Vec<(&'static str, String)> {
             template!("notifications/lib.rs"),
             template!("notifications/message.rs"),
         ),
+        PluginKind::Prices => (template!("prices/lib.rs"), template!("prices/prices.rs")),
     };
 
     let mut files = vec![
@@ -539,6 +549,7 @@ fn files(project: &Project) -> Vec<(&'static str, String)> {
         (
             match kind {
                 PluginKind::Notifications => "tests/message.rs",
+                PluginKind::Prices => "tests/prices.rs",
                 PluginKind::Transactions | PluginKind::Trades => "tests/statement.rs",
             },
             fill(test, &values),
@@ -614,6 +625,17 @@ fn next_steps(project: &Project, has_wasm_target: bool) -> String {
             );
             steps.push(
                 "Try it in hedjr: just dev, then turn it on under Settings → Notifications"
+                    .to_string(),
+            );
+        }
+        PluginKind::Prices => {
+            steps.push(
+                "Put the settings your source needs in hedjr-plugin.json, write your price source \
+                 in src/lib.rs, and test it with: just test"
+                    .to_string(),
+            );
+            steps.push(
+                "Try it in hedjr: just dev, then turn it on under Settings → Investment prices"
                     .to_string(),
             );
         }

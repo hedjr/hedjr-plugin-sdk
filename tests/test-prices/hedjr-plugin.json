@@ -1,0 +1,14 @@
+{
+  "id": "test-prices",
+  "name": "Test prices",
+  "version": "0.1.0",
+  "description": "Test fixture: gets prices from a server a test runs, or misbehaves on request",
+  "author": "hedjr",
+  "license": "MIT",
+  "settings": [
+    { "key": "server", "label": "Server", "type": "server", "default": "https://api.example.com" },
+    { "key": "mode", "label": "Mode", "type": "text", "default": "ok" },
+    { "key": "other", "label": "Other address", "type": "text" },
+    { "key": "token", "label": "Token", "type": "secret" }
+  ]
+}

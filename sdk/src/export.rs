@@ -126,6 +126,90 @@ macro_rules! export_notifier {
     };
 }
 
+/// Implements the component exports for a [`PriceSource`](crate::PriceSource), as
+/// [`export_bank_transaction_importer!`] does for a
+/// [`BankTransactionImporter`](crate::BankTransactionImporter).
+#[macro_export]
+macro_rules! export_price_source {
+    ($source:ty) => {
+        #[cfg(target_arch = "wasm32")]
+        const _: () = {
+            use $crate::bindings::prices::exports::hedjr::plugin::price_source as wit;
+
+            pub struct HedjrPluginExport;
+
+            impl wit::Guest for HedjrPluginExport {
+                fn search(
+                    query: String,
+                    settings: Vec<wit::SettingValue>,
+                ) -> Result<Vec<wit::Listing>, wit::PriceError> {
+                    $crate::__export::prices::listings(<$source as $crate::PriceSource>::search(
+                        &query,
+                        &$crate::__export::prices::settings(settings),
+                        &$crate::__export::prices::Hedjr,
+                    ))
+                }
+
+                fn history(
+                    listing: String,
+                    start: String,
+                    end: String,
+                    settings: Vec<wit::SettingValue>,
+                ) -> Result<wit::PriceHistory, wit::PriceError> {
+                    $crate::__export::prices::history(<$source as $crate::PriceSource>::history(
+                        &listing,
+                        $crate::__export::prices::date(&start)?,
+                        $crate::__export::prices::date(&end)?,
+                        &$crate::__export::prices::settings(settings),
+                        &$crate::__export::prices::Hedjr,
+                    ))
+                }
+            }
+
+            $crate::bindings::prices::export!(
+                HedjrPluginExport with_types_in $crate::bindings::prices
+            );
+        };
+    };
+}
+
+/// The web client of a plugin in hedjr. Each world has its own copy of the
+/// generated types, which are in scope as `wit_http`.
+#[cfg(target_arch = "wasm32")]
+macro_rules! hedjr_client {
+    () => {
+        /// Asks hedjr to make the request.
+        pub struct Hedjr;
+
+        impl HttpClient for Hedjr {
+            fn send(&self, request: Request) -> Result<Response, HttpError> {
+                let request = wit_http::Request {
+                    method: match request.method {
+                        Method::Get => wit_http::Method::Get,
+                        Method::Post => wit_http::Method::Post,
+                        Method::Put => wit_http::Method::Put,
+                        Method::Patch => wit_http::Method::Patch,
+                        Method::Delete => wit_http::Method::Delete,
+                    },
+                    url: request.url,
+                    headers: request.headers,
+                    body: request.body,
+                };
+                match wit_http::send(&request) {
+                    Ok(response) => Ok(Response {
+                        status: response.status,
+                        headers: response.headers,
+                        body: response.body,
+                    }),
+                    Err(wit_http::HttpError::Refused(reason)) => Err(HttpError::Refused(reason)),
+                    Err(wit_http::HttpError::Failed(reason)) => Err(HttpError::Failed(reason)),
+                    Err(wit_http::HttpError::TimedOut) => Err(HttpError::TimedOut),
+                }
+            }
+        }
+    };
+}
+
 #[cfg(target_arch = "wasm32")]
 #[doc(hidden)]
 pub mod __export {
@@ -259,34 +343,72 @@ pub mod __export {
             Settings::new(values.into_iter().map(|v| (v.key, v.value)))
         }
 
-        /// Asks hedjr to make the request.
-        pub struct Hedjr;
+        hedjr_client!();
+    }
 
-        impl HttpClient for Hedjr {
-            fn send(&self, request: Request) -> Result<Response, HttpError> {
-                let request = wit_http::Request {
-                    method: match request.method {
-                        Method::Get => wit_http::Method::Get,
-                        Method::Post => wit_http::Method::Post,
-                        Method::Put => wit_http::Method::Put,
-                        Method::Patch => wit_http::Method::Patch,
-                        Method::Delete => wit_http::Method::Delete,
-                    },
-                    url: request.url,
-                    headers: request.headers,
-                    body: request.body,
-                };
-                match wit_http::send(&request) {
-                    Ok(response) => Ok(Response {
-                        status: response.status,
-                        headers: response.headers,
-                        body: response.body,
-                    }),
-                    Err(wit_http::HttpError::Refused(reason)) => Err(HttpError::Refused(reason)),
-                    Err(wit_http::HttpError::Failed(reason)) => Err(HttpError::Failed(reason)),
-                    Err(wit_http::HttpError::TimedOut) => Err(HttpError::TimedOut),
-                }
+    /// The same for the price world.
+    pub mod prices {
+        use crate::{
+            bindings::prices::{
+                exports::hedjr::plugin::price_source as wit, hedjr::plugin::http as wit_http,
+            },
+            chrono::NaiveDate,
+            HttpClient, HttpError, Listing, Method, PriceError, PriceHistory, Request, Response,
+            Settings,
+        };
+
+        pub fn settings(values: Vec<wit::SettingValue>) -> Settings {
+            Settings::new(values.into_iter().map(|v| (v.key, v.value)))
+        }
+
+        fn error(error: PriceError) -> wit::PriceError {
+            match error {
+                PriceError::Listing(reason) => wit::PriceError::Listing(reason),
+                PriceError::Unavailable(reason) => wit::PriceError::Unavailable(reason),
             }
         }
+
+        pub fn listings(
+            result: Result<Vec<Listing>, PriceError>,
+        ) -> Result<Vec<wit::Listing>, wit::PriceError> {
+            let listing = |listing: Listing| wit::Listing {
+                id: listing.id,
+                symbol: listing.symbol,
+                name: listing.name,
+                exchange: listing.exchange,
+                security_type: listing.security_type,
+                currency: listing.currency,
+                last_price: listing.last_price.map(|price| price.to_string()),
+            };
+            result
+                .map(|listings| listings.into_iter().map(listing).collect())
+                .map_err(error)
+        }
+
+        /// hedjr always gives a valid date.
+        pub fn date(text: &str) -> Result<NaiveDate, wit::PriceError> {
+            NaiveDate::parse_from_str(text, "%Y-%m-%d")
+                .map_err(|e| wit::PriceError::Listing(format!("invalid date '{text}': {e}")))
+        }
+
+        pub fn history(
+            result: Result<PriceHistory, PriceError>,
+        ) -> Result<wit::PriceHistory, wit::PriceError> {
+            result
+                .map(|history| wit::PriceHistory {
+                    currency: history.currency,
+                    prices: history
+                        .prices
+                        .into_iter()
+                        .map(|daily| wit::DailyPrice {
+                            date: daily.date.format("%Y-%m-%d").to_string(),
+                            price: daily.price.to_string(),
+                        })
+                        .collect(),
+                })
+                .map_err(error)
+        }
+
+        hedjr_client!();
     }
 }

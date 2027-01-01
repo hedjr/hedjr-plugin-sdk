@@ -10,8 +10,14 @@ world investment-trade-import {
     export investment-trade-importer;
 }
 
-/// Shown in hedjr as "Notifications". The only world with network access.
+/// Shown in hedjr as "Notifications". Has network access through `http`.
 world notification-delivery {
     import http;
     export notifier;
+}
+
+/// Shown in hedjr as "Investment Prices". Has network access through `http`.
+world investment-prices {
+    import http;
+    export price-source;
 }

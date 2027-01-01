@@ -41,6 +41,8 @@ pub enum PluginKind {
     Trades,
     /// hedjr's notifications to a service outside the app.
     Notifications,
+    /// Securities and their daily prices, from a source outside the app.
+    Prices,
 }
 
 impl PluginKind {
@@ -50,6 +52,16 @@ impl PluginKind {
             PluginKind::Transactions => "imports transactions",
             PluginKind::Trades => "imports trades",
             PluginKind::Notifications => "sends notifications",
+            PluginKind::Prices => "fetches prices",
+        }
+    }
+
+    /// Whether plugins of this kind can ask hedjr to make web requests, and so
+    /// have settings.
+    pub fn has_network_access(self) -> bool {
+        match self {
+            PluginKind::Notifications | PluginKind::Prices => true,
+            PluginKind::Transactions | PluginKind::Trades => false,
         }
     }
 }
@@ -60,6 +72,7 @@ impl std::fmt::Display for PluginKind {
             PluginKind::Transactions => "transactions",
             PluginKind::Trades => "trades",
             PluginKind::Notifications => "notifications",
+            PluginKind::Prices => "prices",
         })
     }
 }
@@ -84,6 +97,28 @@ pub struct Message {
     /// One emoji, as a character.
     pub emoji: String,
     pub priority: Priority,
+}
+
+/// One place where a security trades, as a price plugin returns it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Listing {
+    /// The source's own id, to ask for the prices with.
+    pub id: String,
+    pub symbol: String,
+    pub name: String,
+    pub exchange: Option<String>,
+    /// As the source calls it, such as "ETF".
+    pub security_type: Option<String>,
+    /// Exactly as the source gives it: "GBp" isn't "GBP".
+    pub currency: Option<String>,
+    pub last_price: Option<Decimal>,
+}
+
+/// Checked closing prices, oldest first, with each date once.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PriceHistory {
+    pub currency: String,
+    pub prices: Vec<(NaiveDate, Decimal)>,
 }
 
 /// One statement row as read by an importer plugin, before it is matched to a

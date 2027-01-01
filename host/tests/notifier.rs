@@ -221,7 +221,7 @@ fn a_server_that_never_answers_runs_out_of_time() {
 fn a_plugin_cannot_sleep_past_its_time() {
     let runtime = PluginRuntime::new()
         .unwrap()
-        .with_notify_time(Duration::from_secs(1));
+        .with_network_time(Duration::from_secs(1));
     let plugin = runtime.load(&notifier().manifest, NOTIFIER).unwrap();
     let values = HashMap::from([("mode".to_string(), "sleep".to_string())]);
     let started = Instant::now();
@@ -289,7 +289,7 @@ fn an_importer_cannot_ask_for_web_requests() {
     let runtime = PluginRuntime::global().unwrap();
     let error = runtime.compile(HTTP_IMPORTER).err().unwrap().to_string();
     assert!(
-        error.contains("only a notification plugin can do"),
+        error.contains("only a notification plugin or a price plugin can do"),
         "{error}"
     );
 }

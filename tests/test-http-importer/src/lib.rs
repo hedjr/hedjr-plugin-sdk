@@ -1,5 +1,5 @@
 //! Test fixture, never bundled or published: an importer that also imports
-//! `http`, which only notification plugins may have. hedjr has to refuse to
+//! `http`, which only notification and price plugins may have. hedjr has to refuse to
 //! load it. The SDK can't build this, so it uses the contract directly.
 
 #![cfg(target_arch = "wasm32")]

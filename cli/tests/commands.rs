@@ -24,6 +24,11 @@ const NOTIFIER: &str = concat!(
     "/../host/tests/fixtures/test-notifier/plugin.wasm"
 );
 
+const PRICES: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../host/tests/fixtures/test-prices/plugin.wasm"
+);
+
 const HTTP_IMPORTER: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../host/tests/fixtures/test-http-importer/plugin.wasm"
@@ -67,11 +72,27 @@ fn project(changes: Value) -> PathBuf {
     dir
 }
 
-/// As [`project`], with a built notification plugin and these settings.
-fn notifier(settings: Value) -> PathBuf {
+/// As [`project`], with the built plugin `wasm` and these settings.
+fn with_network(wasm: &str, settings: Value) -> PathBuf {
     let dir = project(json!({"settings": settings}));
-    fs::copy(NOTIFIER, dir.join("built.wasm")).unwrap();
+    fs::copy(wasm, dir.join("built.wasm")).unwrap();
     dir
+}
+
+fn notifier(settings: Value) -> PathBuf {
+    with_network(NOTIFIER, settings)
+}
+
+fn price_plugin() -> PathBuf {
+    with_network(PRICES, price_settings())
+}
+
+fn price_settings() -> Value {
+    json!([
+        {"key": "server", "type": "server", "default": "https://api.example.com",
+         "editable": false},
+        {"key": "key", "label": "API key", "type": "secret", "required": true},
+    ])
 }
 
 fn bot_settings() -> Value {
@@ -182,6 +203,7 @@ fn package_writes_nothing_when_a_check_fails() {
         (json!({"version": "1.1"}), "not a valid version"),
         (json!({"id": "ofx"}), "core plugin"),
         (json!({"id": "ntfy"}), "core plugin"),
+        (json!({"id": "yahoo-prices"}), "core plugin"),
         (json!({"settings": bot_settings()}), "imports transactions"),
     ] {
         let dir = project(changes);
@@ -216,7 +238,7 @@ fn package_can_expect_a_version() {
 fn package_accepts_a_core_id_only_when_told_to() {
     let mut args = PACKAGE.to_vec();
     args.push("--allow-core");
-    for id in ["ofx", "ntfy"] {
+    for id in ["ofx", "ntfy", "yahoo-prices"] {
         succeeds(&project(json!({"id": id})), &args);
     }
 }
@@ -232,13 +254,39 @@ fn package_keeps_the_settings_of_a_notification_plugin() {
 }
 
 #[test]
-fn package_needs_a_server_for_a_notification_plugin() {
-    for settings in [json!([]), json!([bot_settings()[1]])] {
-        let dir = notifier(settings);
-        let error = fails(&dir, &PACKAGE);
-        assert!(error.contains("couldn't send anything"), "{error}");
-        assert!(!dir.join("out").exists());
+fn package_needs_a_server_for_a_plugin_with_network_access() {
+    for wasm in [NOTIFIER, PRICES] {
+        for settings in [json!([]), json!([bot_settings()[1]])] {
+            let dir = with_network(wasm, settings);
+            let error = fails(&dir, &PACKAGE);
+            assert!(error.contains("couldn't connect to anything"), "{error}");
+            assert!(!dir.join("out").exists());
+        }
     }
+}
+
+#[test]
+fn package_keeps_the_settings_of_a_price_plugin() {
+    let dir = price_plugin();
+    succeeds(&dir, &PACKAGE);
+    let manifest: Value =
+        serde_json::from_slice(&fs::read(dir.join("out/dist/hedjr-plugin.json")).unwrap()).unwrap();
+    assert_eq!(manifest["kind"], "prices");
+    assert_eq!(manifest["settings"], price_settings());
+}
+
+#[test]
+fn validate_prints_what_a_price_plugin_connects_to_and_asks_for() {
+    let output = succeeds(&price_plugin(), &["validate", "built.wasm"]);
+    for line in [
+        "kind         prices\n",
+        "connects to  api.example.com\n",
+        "setting      server (server, fixed, default \"https://api.example.com\")\n",
+        "setting      key (secret, required): API key\n",
+    ] {
+        assert!(output.contains(line), "{line}{output}");
+    }
+    assert!(!output.contains("files "), "{output}");
 }
 
 #[test]
@@ -294,7 +342,7 @@ fn an_importer_that_wants_web_requests_is_refused() {
     fs::copy(HTTP_IMPORTER, dir.join("built.wasm")).unwrap();
     let error = fails(&dir, &["validate", "built.wasm"]);
     assert!(
-        error.contains("only a notification plugin can do"),
+        error.contains("only a notification plugin or a price plugin can do"),
         "{error}"
     );
 }
@@ -490,6 +538,22 @@ mod check_url {
         let details: Value = serde_json::from_str(&output).unwrap();
         assert_eq!(details["kind"], "notifications");
         assert_eq!(details["settings"], bot_settings());
+    }
+
+    #[test]
+    fn prints_the_settings_of_a_price_plugin() {
+        let server = publish_from(price_plugin(), |_| {});
+        let output = succeeds(&folder(), &["check-url", &url(&server)]);
+        assert!(output.contains("connects to  api.example.com"), "{output}");
+        assert!(
+            output.contains("key (secret, required): API key"),
+            "{output}"
+        );
+
+        let output = succeeds(&folder(), &["check-url", &url(&server), "--json"]);
+        let details: Value = serde_json::from_str(&output).unwrap();
+        assert_eq!(details["kind"], "prices");
+        assert_eq!(details["settings"], price_settings());
     }
 
     #[test]

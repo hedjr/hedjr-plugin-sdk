@@ -9,6 +9,7 @@ pub mod index;
 pub mod manifest;
 mod network;
 mod permissions;
+mod prices;
 pub mod runtime;
 mod settings;
 mod types;
@@ -28,7 +29,7 @@ pub use {
     permissions::{
         manifest_hosts, new_hosts, permissions, Permissions, ServerPermission, SettingPermission,
     },
-    runtime::{CompiledPlugin, LoadedPlugin, NotifyError, PluginRuntime},
+    runtime::{CompiledPlugin, LoadedPlugin, NotifyError, PluginRuntime, PriceError},
     settings::{check_user_server, Setting, SettingType},
     types::*,
 };
@@ -38,7 +39,7 @@ pub const MAX_PLUGIN_BYTES: usize = 20 * 1024 * 1024;
 
 /// The ids of the plugins built into hedjr, which no other plugin may use.
 /// A test in hedjr fails if this differs from the plugins it bundles.
-pub const CORE_PLUGIN_IDS: [&str; 3] = ["ynab-csv", "ofx", "ntfy"];
+pub const CORE_PLUGIN_IDS: [&str; 4] = ["ynab-csv", "ofx", "ntfy", "yahoo-prices"];
 
 /// Plugin ids that would collide with API routes under `/api/plugins/`.
 const RESERVED_IDS: [&str; 3] = ["community", "install", "updates"];
